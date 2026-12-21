@@ -30,6 +30,8 @@ from kp_astro.outlook_builder import (
     build_yearly_summary,
 )
 from kp_astro.topic_addons import (
+    analyze_education_profile,
+    analyze_job_profile,
     analyze_marriage_partner_profile,
 )
 
@@ -141,8 +143,27 @@ def get_kp_report_data(cfg: dict) -> dict:
     )
 
     partner_profile = None
+    job_profile = None
+    education_profile = None
     if topic_key == "marriage":
         partner_profile = analyze_marriage_partner_profile(
+            planets=planets,
+            cusps=cusps,
+            p_info=planet_info,
+            p_houses=planet_houses,
+            cusp_eval=cusp_eval,
+        )
+    elif topic_key == "job":
+        job_profile = analyze_job_profile(
+            planets=planets,
+            cusps=cusps,
+            p_info=planet_info,
+            p_houses=planet_houses,
+            cusp_eval=cusp_eval,
+            neg_alerts=neg_alerts,
+        )
+    elif topic_key == "education":
+        education_profile = analyze_education_profile(
             planets=planets,
             cusps=cusps,
             p_info=planet_info,
@@ -184,6 +205,8 @@ def get_kp_report_data(cfg: dict) -> dict:
         "multi_year_outlook": multi_year_outlook,
         "yearly_summary": yearly_summary,
         "partner_profile": partner_profile,
+        "job_profile": job_profile,
+        "education_profile": education_profile,
     }
 
 
@@ -216,6 +239,59 @@ def _render_partner_partial(partials_dir: Path, report_data: dict) -> str:
         tpl = tpl.replace(k, v)
     return tpl
 
+def _render_job_partial(partials_dir: Path, report_data: dict) -> str:
+    jp = report_data.get("job_profile")
+    if not jp:
+        return ""
+
+    j_file = partials_dir / "job_profile.html"
+    if not j_file.exists():
+        return ""
+
+    tpl = j_file.read_text(encoding="utf-8")
+    replacements = {
+        "{{CUSP10_SIGN}}": escape(str(jp.get("cusp10_sign", ""))),
+        "{{CUSP10_SUB_LORD}}": escape(str(jp.get("sub_lord", ""))),
+        "{{CUSP6_SUB_LORD}}": escape(str(jp.get("cusp6_sub_lord", ""))),
+        "{{JOB_TYPE}}": escape(str(jp.get("job_type", ""))),
+        "{{JOB_SECONDARY_TYPE}}": escape(str(jp.get("secondary_type", ""))),
+        "{{JOB_ROLE}}": escape(str(jp.get("role", ""))),
+        "{{JOB_LOCATION_SCOPE}}": escape(str(jp.get("location_scope", ""))),
+        "{{JOB_LOCATION_DETAIL}}": escape(str(jp.get("location_detail", ""))),
+        "{{JOB_DIRECTION}}": escape(str(jp.get("direction", ""))),
+        "{{JOB_SALARY_TIER}}": escape(str(jp.get("salary_tier", ""))),
+        "{{JOB_SALARY_RANGE}}": escape(str(jp.get("salary_range", ""))),
+        "{{JOB_HOUSES}}": escape(", ".join(str(h) for h in jp.get("signifies_houses", []))),
+    }
+    for k, v in replacements.items():
+        tpl = tpl.replace(k, v)
+    return tpl
+
+
+def _render_education_partial(partials_dir: Path, report_data: dict) -> str:
+    ep = report_data.get("education_profile")
+    if not ep:
+        return ""
+
+    e_file = partials_dir / "education_profile.html"
+    if not e_file.exists():
+        return ""
+
+    tpl = e_file.read_text(encoding="utf-8")
+    replacements = {
+        "{{CUSP9_SIGN}}": escape(str(ep.get("cusp9_sign", ""))),
+        "{{CUSP9_SUB_LORD}}": escape(str(ep.get("sub_lord", ""))),
+        "{{CUSP4_SUB_LORD}}": escape(str(ep.get("cusp4_sub_lord", ""))),
+        "{{EDU_PRIMARY_DOMAIN}}": escape(str(ep.get("primary_domain", ""))),
+        "{{EDU_SECONDARY_DOMAIN}}": escape(str(ep.get("secondary_domain", ""))),
+        "{{EDU_LOCATION_SCOPE}}": escape(str(ep.get("location_scope", ""))),
+        "{{EDU_LOCATION_DETAIL}}": escape(str(ep.get("location_detail", ""))),
+        "{{EDU_DIRECTION}}": escape(str(ep.get("direction", ""))),
+        "{{EDU_HOUSES}}": escape(", ".join(str(h) for h in ep.get("signifies_houses", []))),
+    }
+    for k, v in replacements.items():
+        tpl = tpl.replace(k, v)
+    return tpl
 
 def _compile_modular_templates(templates_dir: Path, report_data: dict) -> str:
     base_file = templates_dir / "base.html"
@@ -242,31 +318,38 @@ def _compile_modular_templates(templates_dir: Path, report_data: dict) -> str:
         html = html.replace(placeholder, p_content)
 
     partner_html = _render_partner_partial(partials_dir, report_data)
-    if "{{PARTIAL_PARTNER_PROFILE}}" in html:
-        html = html.replace("{{PARTIAL_PARTNER_PROFILE}}", partner_html)
-    elif partner_html:
-        kpi_end = html.find("Target vs Negative Houses")
-        if kpi_end != -1:
-            div1 = html.find("</div>", kpi_end)
-            div2 = html.find("</div>", div1 + 6) if div1 != -1 else -1
-            if div2 != -1:
-                html = html[:div2 + 6] + chr(10) + partner_html + chr(10) + html[div2 + 6:]
+    job_html = _render_job_partial(partials_dir, report_data)
+    edu_html = _render_education_partial(partials_dir, report_data)
 
+    html = html.replace("{{PARTIAL_PARTNER_PROFILE}}", partner_html)
+    html = html.replace("{{PARTIAL_JOB_PROFILE}}", job_html)
+    html = html.replace("{{PARTIAL_EDUCATION_PROFILE}}", edu_html)
+
+    # Dynamically inject the active topic's sidebar nav link right below Dashboard
+    active_nav = None
     if partner_html:
+        active_nav = ("#partner-profile-section", "Partner Profile", "nav-badge-partner", "7th")
+    elif job_html:
+        active_nav = ("#job-profile-section", "Job Profile", "nav-badge-job", "10th")
+    elif edu_html:
+        active_nav = ("#education-profile-section", "Education Profile", "nav-badge-education", "9th")
+
+    if active_nav:
+        href, label, badge_id, badge_txt = active_nav
         ys_m = re.search(r'<a[^>]*href="#sec-yearly-summary"[^>]*>.*?</a>', html, flags=re.DOTALL)
         dash_m = re.search(r'<a[^>]*href="#sec-dashboard"[^>]*>.*?</a>', html, flags=re.DOTALL)
         if ys_m:
-            p_nav = (
+            nav_item = (
                 ys_m.group(0)
-                .replace('href="#sec-yearly-summary"', 'href="#partner-profile-section"')
-                .replace("Yearly Summary", "Partner Profile")
-                .replace('id="nav-badge-yearly"', 'id="nav-badge-partner"')
+                .replace('href="#sec-yearly-summary"', f'href="{href}"')
+                .replace("Yearly Summary", label)
+                .replace('id="nav-badge-yearly"', f'id="{badge_id}"')
             )
-            p_nav = re.sub(r'>\s*\d+Y\s*<', '>7th<', p_nav)
+            nav_item = re.sub(r'>\s*\d+Y\s*<', f'>{badge_txt}<', nav_item)
             if dash_m:
-                html = html.replace(dash_m.group(0), dash_m.group(0) + chr(10) + "      " + p_nav, 1)
+                html = html.replace(dash_m.group(0), dash_m.group(0) + "\n      " + nav_item, 1)
             else:
-                html = html.replace(ys_m.group(0), p_nav + chr(10) + "      " + ys_m.group(0), 1)
+                html = html.replace(ys_m.group(0), nav_item + "\n      " + ys_m.group(0), 1)
 
     return html
 
@@ -289,7 +372,12 @@ def export_dashboard(
 
     rendered = html.replace(marker, payload)
     out_file.write_text(rendered, encoding="utf-8")
-    has_card = 'id="partner-profile-section"' in rendered
-    print(f"[OK] Modular dashboard generated: {out_file} (partner_card_injected={has_card})")
+    has_partner = 'id="partner-profile-section"' in rendered
+    has_job = 'id="job-profile-section"' in rendered
+    has_edu = 'id="education-profile-section"' in rendered
+    print(
+        f"[OK] Modular dashboard generated: {out_file} "
+        f"(partner={has_partner}, job={has_job}, education={has_edu})"
+    )
     if open_browser:
         webbrowser.open(out_file.resolve().as_uri())

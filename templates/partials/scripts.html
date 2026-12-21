@@ -55,12 +55,16 @@
     function setupScrollSpy() {
       const sections = [
         "sec-dashboard",
+        "partner-profile-section",
+        "job-profile-section",
+        "education-profile-section",
         "sec-peak-windows",
         "sec-exact-dates",
         "sec-timeline",
         "sec-significators",
         "sec-cusp-check",
-        "sec-outlook"
+        "sec-outlook",
+        "sec-yearly-summary"
       ];
       const navLinks = document.querySelectorAll(".nav-link");
 
@@ -135,6 +139,10 @@
       // Render Significators & Cusp Check (static)
       renderSignificators(data);
       renderCuspCheck(data);
+
+      // Render Topic-Specific Profile Cards (Marriage / Job / Education)
+      // renderJobProfile(data);
+      // renderEducationProfile(data);
 
       // Render Filterable Sections
       renderDynamicSections(data);
@@ -577,13 +585,73 @@
       drawCards();
     }
 
+  function renderJobProfile(data) {
+      const sec = document.getElementById("job-profile-section");
+      const nav = document.getElementById("nav-job-profile");
+      if (!sec || !data) return;
+
+      const meta = data.meta || {};
+      const jp = data.job_profile || (data.addons && data.addons.job_profile);
+      if (!jp || String(meta.topic || "").toUpperCase() !== "JOB") {
+        sec.style.display = "none";
+        if (nav) nav.style.display = "none";
+        return;
+      }
+
+      sec.style.display = "block";
+      if (nav) nav.style.display = "flex";
+
+      document.getElementById("job-sublord-badge").textContent =
+        `10th CSL: ${jp.sub_lord || "—"} (${jp.cusp10_sign || "—"})`;
+      document.getElementById("job-type-val").textContent = jp.job_type || "—";
+      document.getElementById("job-secondary-meta").textContent =
+        `Supporting: ${jp.secondary_type || "—"}`;
+      document.getElementById("job-role-val").textContent = jp.role || "—";
+      document.getElementById("job-cusp-meta").textContent =
+        `Houses: [${(jp.signifies_houses || []).join(", ")}] | 6th CSL: ${jp.cusp6_sub_lord || "—"}`;
+      document.getElementById("job-location-val").textContent = jp.location_scope || "—";
+      document.getElementById("job-direction-meta").textContent = jp.direction || "—";
+      document.getElementById("job-salary-tier").textContent = jp.salary_tier || "—";
+      document.getElementById("job-salary-range").textContent = jp.salary_range || "—";
+    }
+
+    function renderEducationProfile(data) {
+      const sec = document.getElementById("education-profile-section");
+      const nav = document.getElementById("nav-education-profile");
+      if (!sec || !data) return;
+
+      const meta = data.meta || {};
+      const ep = data.education_profile || (data.addons && data.addons.education_profile);
+      if (!ep || String(meta.topic || "").toUpperCase() !== "EDUCATION") {
+        sec.style.display = "none";
+        if (nav) nav.style.display = "none";
+        return;
+      }
+
+      sec.style.display = "block";
+      if (nav) nav.style.display = "flex";
+
+      document.getElementById("edu-sublord-badge").textContent =
+        `9th CSL: ${ep.sub_lord || "—"} (${ep.cusp9_sign || "—"})`;
+      document.getElementById("edu-domain-val").textContent = ep.primary_domain || "—";
+      document.getElementById("edu-secondary-meta").textContent =
+        `Supporting (4th CSL): ${ep.secondary_domain || "—"}`;
+      document.getElementById("edu-location-val").textContent = ep.location_scope || "—";
+      document.getElementById("edu-location-detail").textContent = ep.location_detail || "—";
+      document.getElementById("edu-direction-val").textContent = ep.direction || "—";
+      document.getElementById("edu-houses-meta").textContent =
+        `Houses: [${(ep.signifies_houses || []).join(", ")}]`;
+    }
 
     initDashboard(DATA);
   
 document.addEventListener("click", function(e) {
-  const a = e.target.closest('a[href="#partner-profile-section"]');
+  const a = e.target.closest(
+    'a[href="#partner-profile-section"], a[href="#job-profile-section"], a[href="#education-profile-section"]'
+  );
   if (!a) return;
-  const target = document.getElementById("partner-profile-section");
+  const targetId = a.getAttribute("href").slice(1);
+  const target = document.getElementById(targetId);
   if (target) {
     e.preventDefault();
     target.scrollIntoView({ behavior: "smooth", block: "start" });

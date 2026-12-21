@@ -193,3 +193,214 @@ def print_marriage_partner_console(report_data: dict) -> None:
     print(f"Meeting Mode : {pp['meeting_channel']}")
     print(f"Career Mode  : {pp['work_mode']}")
     print(f"Industries   : {pp['primary_industry']} | {pp['secondary_industry']}")
+
+# Add at the top of topic_addons.py if not already in constants.py
+PLANET_JOB_ROLES = {
+    "Sooriyan": "Executive, Director, Public Sector Lead, Dept. Head",
+    "Chandra":  "Operations Lead, Client Relations, Healthcare/HR Specialist",
+    "Sevvai":   "Engineer (Mech/Civil/Ops), Site Lead, Technical Manager",
+    "Budhan":   "Software Engineer, Analyst, Consultant, Accountant",
+    "Guru":     "Principal Advisor, Educator, Legal/Finance Counsel, Architect",
+    "Sukran":   "Product/UX Designer, Brand Lead, Creative/Hospitality Manager",
+    "Shani":    "Systems Architect, Program Manager, Supply Chain/Infra Lead",
+    "Rahu":     "AI/Data Specialist, Global MNC Lead, Cross-Border Consultant",
+    "Ketu":     "R&D Specialist, Security Auditor, Niche Technical Architect",
+}
+
+PLANET_EDU_DOMAINS = {
+    "Sooriyan": "Public Admin, Political Science, Medicine, Executive MBA",
+    "Chandra":  "Medicine, Nursing, Psychology, Hospitality, Life Sciences",
+    "Sevvai":   "Mechanical/Civil/Electrical Engineering, Robotics, Surgery",
+    "Budhan":   "Computer Science, Data Science, Commerce, Economics, Finance",
+    "Guru":     "Law, Teaching/PhD, Finance, Economics, Management (MBA)",
+    "Sukran":   "Architecture, UI/UX Design, Media, Fine Arts, Hospitality",
+    "Shani":    "Core Engineering, Geology, Industrial Mgmt, Infrastructure",
+    "Rahu":     "AI/ML, Software Eng, Aerospace, Biotech, Intl. Business",
+    "Ketu":     "Research (PhD), Cybersecurity, Electronics, Niche Sciences",
+}
+
+
+def analyze_job_profile(
+    planets: dict,
+    cusps: list,
+    p_info: dict,
+    p_houses: dict,
+    cusp_eval: dict,
+    neg_alerts: dict | None = None,
+) -> dict:
+    """
+    Evaluates the 10th Cusp (Career/Role) & 6th Cusp (Service/Job):
+      - Houses 2, 6, 10, 11 = Salary, Role Growth, Gains
+      - Houses 3, 9, 12     = Relocation, City/Country, Abroad links
+    """
+    c10 = cusp_eval[10]
+    c6 = cusp_eval[6]
+
+    c10_sign = c10["sign"]
+    c10_star = c10["star_lord"]
+    c10_sub = c10["sub_lord"]
+
+    element, direction = SIGN_ELEMENT_DIRECTION.get(c10_sign, ("Earth", "South"))
+
+    sub_houses = set(c10["signifies_houses"]) | set(c6["signifies_houses"])
+    star_houses = set(p_houses.get(c10_star, set()))
+    combined_houses = sorted(sub_houses | star_houses)
+
+    # 1. Location Scope (City / Country)
+    foreign_hits = sub_houses & {9, 12}
+    domestic_hits = sub_houses & {2, 3, 4}
+
+    if foreign_hits and not domestic_hits:
+        location_scope = "International / Overseas (Abroad)"
+        location_detail = (
+            f"10th/6th Sub-Lords ({c10_sub}, {c6['sub_lord']}) activate Houses {sorted(foreign_hits)} "
+            f"without strong 3rd/4th home anchors—favoring foreign countries or global hubs."
+        )
+    elif foreign_hits and domestic_hits:
+        location_scope = "Major Metro / MNC / Interstate Mobility"
+        location_detail = (
+            f"Combines domestic anchors {sorted(domestic_hits)} with {sorted(foreign_hits)}—"
+            f"favoring Tier-1 cities, MNC offices, or hybrid/cross-border roles."
+        )
+    else:
+        location_scope = "Home City / Regional Base"
+        location_detail = (
+            f"Anchored in Houses {combined_houses} with local 2nd/3rd/4th links and no 9th/12th isolation—"
+            f"favoring current city/country or remote work from home."
+        )
+
+    # 2. Type of Job & Role
+    primary_industry = PLANET_INDUSTRIES.get(c10_sub, "Management & Consulting")
+    secondary_industry = PLANET_INDUSTRIES.get(c10_star, "Commerce & Administration")
+    role_profile = PLANET_JOB_ROLES.get(c10_sub, "Specialist / Analyst / Manager")
+
+    # 3. Salary Tier & Indicative Range (Houses 2, 6, 10, 11)
+    strong_neg = set(neg_alerts.get("strong_ab", set())) if neg_alerts else set()
+    wealth_hits = sorted(sub_houses & {2, 6, 10, 11})
+    score = 0
+    if 11 in wealth_hits: score += 2
+    if 2 in wealth_hits:  score += 2
+    if 10 in wealth_hits: score += 1
+    if 6 in wealth_hits:  score += 1
+    if c10_sub in strong_neg:
+        score -= 1
+
+    if score >= 5:
+        salary_tier = "Tier 1 — High Earning Band"
+        salary_range = "Top Quartile for Role (High MNC / Senior / Leadership Comp)"
+    elif score >= 3:
+        salary_tier = "Tier 2 — Above-Average Growth Band"
+        salary_range = "Solid Mid-to-Upper Market Band with Steady Increments"
+    else:
+        salary_tier = "Tier 3 — Stable / Gradual Progression"
+        salary_range = "Market-Standard Band; Stronger Hikes in Favorable Dasha"
+
+    return {
+        "cusp10_deg": c10["cusp_deg"],
+        "cusp10_sign": c10_sign,
+        "element": element,
+        "direction": f"{direction} ({c10_sign} - {element} Sign)",
+        "star_lord": c10_star,
+        "sub_lord": c10_sub,
+        "cusp6_sub_lord": c6["sub_lord"],
+        "signifies_houses": combined_houses,
+        "job_type": f"{c10_sub}: {primary_industry}",
+        "secondary_type": f"{c10_star}: {secondary_industry}",
+        "role": role_profile,
+        "location_scope": location_scope,
+        "location_detail": location_detail,
+        "salary_tier": salary_tier,
+        "salary_range": salary_range,
+        "wealth_houses": wealth_hits,
+    }
+
+
+def analyze_education_profile(
+    planets: dict,
+    cusps: list,
+    p_info: dict,
+    p_houses: dict,
+    cusp_eval: dict,
+) -> dict:
+    """
+    Evaluates the 4th Cusp (Core Education) & 9th Cusp (Higher Education / Specialization):
+      - Houses 4, 5, 9, 11 = Academic Domain & Success
+      - Houses 3, 9, 12    = Study Location (Local vs. Out-of-State vs. Abroad)
+    """
+    c4 = cusp_eval[4]
+    c9 = cusp_eval[9]
+
+    c9_sign = c9["sign"]
+    c9_star = c9["star_lord"]
+    c9_sub = c9["sub_lord"]
+    c4_sub = c4["sub_lord"]
+
+    element, direction = SIGN_ELEMENT_DIRECTION.get(c9_sign, ("Earth", "South"))
+
+    sub_houses = set(c4["signifies_houses"]) | set(c9["signifies_houses"])
+    star_houses = set(p_houses.get(c9_star, set()))
+    combined_houses = sorted(sub_houses | star_houses)
+
+    # 1. Domain of Education
+    primary_domain = PLANET_EDU_DOMAINS.get(c9_sub, "Multidisciplinary Studies")
+    secondary_domain = PLANET_EDU_DOMAINS.get(c4_sub, "Foundational Academics")
+
+    # 2. Study Location (City / Country)
+    foreign_hits = sub_houses & {9, 12}
+    domestic_hits = sub_houses & {2, 3, 4}
+
+    if foreign_hits and not domestic_hits:
+        location_scope = "International / Study Abroad"
+        location_detail = (
+            f"9th/4th Sub-Lords ({c9_sub}, {c4_sub}) strongly link to Houses {sorted(foreign_hits)} "
+            f"without domestic 3rd/4th locks—favoring overseas universities."
+        )
+    elif foreign_hits and domestic_hits:
+        location_scope = "Out-of-State Metro / Global Program"
+        location_detail = (
+            f"Blends local houses {sorted(domestic_hits)} with {sorted(foreign_hits)}—"
+            f"favoring reputed out-of-state institutions or dual/exchange programs."
+        )
+    else:
+        location_scope = "Home City / Domestic Institution"
+        location_detail = (
+            f"Anchored in Houses {combined_houses} (strong local 3rd/4th ties)—"
+            f"favoring universities in the home city, state, or country."
+        )
+
+    return {
+        "cusp9_deg": c9["cusp_deg"],
+        "cusp9_sign": c9_sign,
+        "cusp4_sign": c4["sign"],
+        "element": element,
+        "direction": f"{direction} ({c9_sign} - {element} Sign)",
+        "star_lord": c9_star,
+        "sub_lord": c9_sub,
+        "cusp4_sub_lord": c4_sub,
+        "signifies_houses": combined_houses,
+        "primary_domain": f"{c9_sub}: {primary_domain}",
+        "secondary_domain": f"{c4_sub}: {secondary_domain}",
+        "location_scope": location_scope,
+        "location_detail": location_detail,
+    }
+
+
+def print_job_profile_console(report_data: dict) -> None:
+    jp = report_data.get("job_profile") or (report_data.get("addons") or {}).get("job_profile")
+    if not jp:
+        return
+    print(f"\n=== 1B. JOB & CAREER PROFILE (10TH CUSP: {jp['cusp10_sign']} | Sub: {jp['sub_lord']}) ===")
+    print(f"Type of Job  : {jp['job_type']}")
+    print(f"Role         : {jp['role']}")
+    print(f"Location     : {jp['location_scope']} | {jp['direction']}")
+    print(f"Salary Band  : {jp['salary_tier']} — {jp['salary_range']}")
+
+
+def print_education_profile_console(report_data: dict) -> None:
+    ep = report_data.get("education_profile") or (report_data.get("addons") or {}).get("education_profile")
+    if not ep:
+        return
+    print(f"\n=== 1B. EDUCATION PROFILE (9TH CUSP: {ep['cusp9_sign']} | Sub: {ep['sub_lord']}) ===")
+    print(f"Domain       : {ep['primary_domain']}")
+    print(f"Supporting   : {ep['secondary_domain']}")
+    print(f"Location     : {ep['location_scope']} | {ep['direction']}")
