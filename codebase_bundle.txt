@@ -1,3 +1,416 @@
+=== FILE: install_enhancements.py ===
+#!/usr/bin/env python3
+"""
+Wires enhancements #2, #3, #4, #5 into:
+  - kp_astro/dashboard_builder.py (or kp_engine.py fallback)
+  - templates/partials/outlook_and_yearly.html (adds SVG Chart, Transit/RP, and Ayanamsa Diff cards)
+  - templates/partials/sidebar.html (adds links for the new cards)
+  - templates/theme.css (adds SVG chart styles, tooltip styles, and @media print rules)
+  - templates/partials/scripts.html (renders SVG charts, RP/Transits, Ayanamsa Diff, and .ics export)
+Creates .bak backups before modifying any file.
+"""
+
+import re
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+CSS_FILE = ROOT / "templates" / "theme.css"
+OUTLOOK_FILE = ROOT / "templates" / "partials" / "outlook_and_yearly.html"
+SIDEBAR_FILE = ROOT / "templates" / "partials" / "sidebar.html"
+SCRIPTS_FILE = ROOT / "templates" / "partials" / "scripts.html"
+BUILDER_FILE = ROOT / "kp_astro" / "dashboard_builder.py"
+
+
+def backup_and_write(path: Path, text: str, label: str) -> None:
+    bak = path.with_suffix(path.suffix + ".bak")
+    shutil.copy2(path, bak)
+    path.write_text(text, encoding="utf-8")
+    print(f"[FIXED] {label} -> {path.relative_to(ROOT)} (backup: {bak.name})")
+
+
+CSS_EXTRA = """
+/* === Enhancements #2 #3 #4 #5 === */
+.si-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+}
+.si-chart-wrap {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+.si-chart-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 8px;
+  text-align: center;
+}
+.si-svg {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+.si-cell {
+  fill: var(--surface);
+  stroke: var(--border-light);
+  stroke-width: 1.5;
+}
+.si-cell-lagna {
+  fill: rgba(45, 212, 191, 0.12);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.si-planet-chip {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--text);
+}
+.si-cusp-lbl {
+  font-size: 9px;
+  fill: var(--text-muted);
+}
+.chart-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  display: none;
+}
+.rp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.rp-pill {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.rp-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+.rp-val {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-top: 2px;
+}
+.diff-flip {
+  background: rgba(245, 158, 11, 0.14) !important;
+  font-weight: 700;
+}
+.btn-ics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+}
+.btn-ics:hover {
+  background: var(--accent-glow);
+}
+
+/* #4 Print / PDF View */
+@media print {
+  .sidebar, .collapse-toggle-btn, .btn-ics, .filter-pills, .toggle-row {
+    display: none !important;
+  }
+  body, .main-content {
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+  .card, .profile-section-card {
+    break-inside: avoid;
+    border: 1px solid #d1d5db !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin-bottom: 14px !important;
+  }
+  .is-collapsed > .card-collapsible-body {
+    display: block !important;
+  }
+  #sec-yearly-summary #yearly-summary-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}
+"""
+
+HTML_CARDS = """
+<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
+<div class="card" id="sec-birth-charts">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Visual Birth Charts (Rasi &amp; Bhava Chalit)</div>
+      <div class="card-subtitle">South Indian SVG layout — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
+    </div>
+  </div>
+  <div class="si-grid" id="si-charts-container"></div>
+</div>
+
+<!-- #3 Current Transits & Ruling Planets (RP) -->
+<div class="card" id="sec-transits-rp">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Current Transits &amp; Ruling Planets (RP)</div>
+      <div class="card-subtitle" id="rp-timestamp">Live snapshot at report generation</div>
+    </div>
+  </div>
+  <div class="rp-grid" id="rp-grid"></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Planet</th>
+          <th>Sign &amp; Degree</th>
+          <th>Natal Bhava</th>
+          <th>Nakshatra</th>
+          <th>Star Lord</th>
+          <th>Sub-Lord</th>
+        </tr>
+      </thead>
+      <tbody id="transits-tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- #5 Ayanamsa Comparison (KP vs. Lahiri) -->
+<div class="card" id="sec-ayanamsa-diff">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Ayanamsa Comparison (KP vs. Lahiri)</div>
+      <div class="card-subtitle">Highlights every Cusp Sub-Lord that flips between KP and Lahiri</div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Cusp</th>
+          <th>KP Sign &amp; Deg</th>
+          <th>KP Sub-Lord</th>
+          <th>Lahiri Sign &amp; Deg</th>
+          <th>Lahiri Sub-Lord</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="ayanamsa-diff-tbody"></tbody>
+    </table>
+  </div>
+</div>
+<div id="chart-tooltip" class="chart-tooltip"></div>
+"""
+
+JS_EXTRA = """
+    // === ENHANCEMENTS #2 #3 #4 #5 ===
+    function renderEnhancements(data) {
+      // #2 South Indian SVG Charts
+      const chartsWrap = document.getElementById("si-charts-container");
+      const tooltip = document.getElementById("chart-tooltip");
+      if (chartsWrap && data.chart_svg) {
+        const siPos = {
+          11: [0, 0], 0: [1, 0], 1: [2, 0], 2: [3, 0],
+          10: [0, 1],                       3: [3, 1],
+          9:  [0, 2],                       4: [3, 2],
+          8:  [0, 3], 7: [1, 3], 6: [2, 3], 5: [3, 3],
+        };
+        const buildSvg = (title, boxes, isRasi) => {
+          const lagnaIdx = data.chart_svg.lagna.sign_idx;
+          let cells = "";
+          for (let s = 0; s < 12; s++) {
+            const [col, row] = siPos[s];
+            const x = col * 80;
+            const y = row * 80;
+            const isLagna = isRasi && s === lagnaIdx;
+            const items = isRasi ? (boxes[String(s)] || []) : (boxes[String(((s - lagnaIdx + 12) % 12) + 1)] || []);
+            const lbl = isRasi ? (isLagna ? "ASC" : "") : `H${((s - lagnaIdx + 12) % 12) + 1}`;
+            const chips = items.map((p, idx) => {
+              const py = y + 28 + Math.floor(idx / 2) * 16;
+              const px = x + 10 + (idx % 2) * 34;
+              const tip = `${p.name}: ${p.deg}° ${p.sign} | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
+              return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${tip}">${p.short}</text>`;
+            }).join("");
+            cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
+            if (lbl) cells += `<text x="${x + 6}" y="${y + 13}" class="si-cusp-lbl">${lbl}</text>`;
+            cells += chips;
+          }
+          cells += `<text x="160" y="156" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">${title}</text>`;
+          cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${data.chart_svg.lagna.sign} ${data.chart_svg.lagna.deg}°</text>`;
+          return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg></div>`;
+        };
+        chartsWrap.innerHTML =
+          buildSvg("Rasi Chart (D1)", data.chart_svg.rasi_boxes, true) +
+          buildSvg("Bhava Chalit (Placidus)", data.chart_svg.bhava_boxes, false);
+
+        chartsWrap.querySelectorAll(".si-planet-chip").forEach(el => {
+          el.addEventListener("mouseenter", e => {
+            if (!tooltip) return;
+            tooltip.textContent = el.getAttribute("data-tip");
+            tooltip.style.display = "block";
+          });
+          el.addEventListener("mousemove", e => {
+            if (!tooltip) return;
+            tooltip.style.left = (e.clientX + 12) + "px";
+            tooltip.style.top = (e.clientY + 12) + "px";
+          });
+          el.addEventListener("mouseleave", () => {
+            if (tooltip) tooltip.style.display = "none";
+          });
+        });
+      }
+
+      // #3 Current Transits & Ruling Planets (RP)
+      const rpGrid = document.getElementById("rp-grid");
+      const trBody = document.getElementById("transits-tbody");
+      if (data.transits_rp && rpGrid && trBody) {
+        const tsEl = document.getElementById("rp-timestamp");
+        if (tsEl) tsEl.textContent = `Snapshot taken: ${data.transits_rp.timestamp}`;
+        const rp = data.transits_rp.ruling_planets;
+        const rpItems = [
+          ["Day Lord", rp.day_lord],
+          ["Moon Sign / Star / Sub", `${rp.moon_sign_lord} / ${rp.moon_star_lord} / ${rp.moon_sub_lord}`],
+          ["Lagna Sign / Star / Sub", `${rp.lagna_sign_lord} / ${rp.lagna_star_lord} / ${rp.lagna_sub_lord}`],
+        ];
+        rpGrid.innerHTML = rpItems.map(([k, v]) => `<div class="rp-pill"><div class="rp-label">${k}</div><div class="rp-val">${v}</div></div>`).join("");
+        trBody.innerHTML = data.transits_rp.transits.map(t => `
+          <tr>
+            <td><strong>${t.planet}</strong></td>
+            <td>${t.sign} ${t.deg}°</td>
+            <td>H${t.natal_bhava}</td>
+            <td>${t.nakshatra}</td>
+            <td>${t.star_lord}</td>
+            <td>${t.sub_lord}</td>
+          </tr>
+        `).join("");
+      }
+
+      // #5 Ayanamsa Diff
+      const diffBody = document.getElementById("ayanamsa-diff-tbody");
+      if (data.ayanamsa_diff && diffBody) {
+        diffBody.innerHTML = data.ayanamsa_diff.map(d => `
+          <tr class="${d.flipped ? "diff-flip" : ""}">
+            <td>Cusp ${d.cusp}</td>
+            <td>${d.kp_sign} ${d.kp_deg}°</td>
+            <td>${d.kp_sub}</td>
+            <td>${d.lahiri_sign} ${d.lahiri_deg}°</td>
+            <td>${d.lahiri_sub}</td>
+            <td>${d.flipped ? "FLIPPED" : "Same"}</td>
+          </tr>
+        `).join("");
+      }
+
+      // #4 Export Peak Dates (.ics) Button inside Exact Trigger Dates header
+      const exactHeader = document.querySelector("#sec-exact-dates .card-header");
+      if (exactHeader && !document.getElementById("btn-export-ics")) {
+        const btn = document.createElement("button");
+        btn.id = "btn-export-ics";
+        btn.type = "button";
+        btn.className = "btn-ics";
+        btn.textContent = "Export .ics";
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Jyotish Compass//KP Astrology//EN"];
+          const topic = (data.meta && data.meta.topic) || "KP";
+          (data.exact_dates || []).forEach((d, idx) => {
+            const dt = (d.date || "").replace(/-/g, "");
+            if (!dt) return;
+            lines.push("BEGIN:VEVENT");
+            lines.push(`UID:kp-${topic}-${dt}-${idx}@jyotishcompass`);
+            lines.push(`DTSTART;VALUE=DATE:${dt}`);
+            lines.push(`SUMMARY:${topic} Peak Trigger (${d.strength_pct}% / ${d.score} pts)`);
+            lines.push(`DESCRIPTION:${(d.reasons || "").replace(/\\n/g, " ")}`);
+            lines.push("END:VEVENT");
+          });
+          lines.push("END:VCALENDAR");
+          const blob = new Blob([lines.join("\\r\\n")], { type: "text/calendar;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `kp_peak_dates_${topic.toLowerCase()}.ics`;
+          a.click();
+          URL.revokeObjectURL(url);
+        });
+        exactHeader.appendChild(btn);
+      }
+    }
+"""
+
+
+def main() -> None:
+    # 1. CSS
+    if CSS_FILE.exists():
+        css = CSS_FILE.read_text(encoding="utf-8")
+        if "/* === Enhancements #2 #3 #4 #5 === */" not in css:
+            backup_and_write(CSS_FILE, css.rstrip() + "\n" + CSS_EXTRA, "Added SVG, RP, Diff, ICS & @media print CSS")
+
+    # 2. HTML cards
+    if OUTLOOK_FILE.exists():
+        html = OUTLOOK_FILE.read_text(encoding="utf-8")
+        if 'id="sec-birth-charts"' not in html:
+            backup_and_write(OUTLOOK_FILE, html.rstrip() + "\n" + HTML_CARDS, "Added Birth Charts, Transits/RP & Ayanamsa Diff cards")
+
+    # 3. Sidebar links
+    if SIDEBAR_FILE.exists():
+        sb = SIDEBAR_FILE.read_text(encoding="utf-8")
+        if 'href="#sec-birth-charts"' not in sb and "</nav>" in sb:
+            links = (
+                '        <a class="nav-link" href="#sec-birth-charts"><span>Birth Charts</span></a>\n'
+                '        <a class="nav-link" href="#sec-transits-rp"><span>Transits &amp; RP</span></a>\n'
+                '        <a class="nav-link" href="#sec-ayanamsa-diff"><span>KP vs Lahiri</span></a>\n'
+            )
+            backup_and_write(SIDEBAR_FILE, sb.replace("</nav>", links + "      </nav>", 1), "Added sidebar links for new sections")
+
+    # 4. JS renderer
+    if SCRIPTS_FILE.exists():
+        js = SCRIPTS_FILE.read_text(encoding="utf-8")
+        if "function renderEnhancements(" not in js and "initDashboard(DATA);" in js:
+            new_js = js.replace(
+                "initDashboard(DATA);",
+                JS_EXTRA + "\n    initDashboard(DATA);\n    renderEnhancements(DATA);",
+                1,
+            )
+            backup_and_write(SCRIPTS_FILE, new_js, "Added SVG, RP, Diff & .ics JS renderer")
+
+    print("\nNow wire kp_astro/enhancements.py inside kp_astro/dashboard_builder.py (or kp_engine.py):")
+    print("  from .enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff")
+    print("  report['chart_svg'] = build_chart_svg_data(planets, cusps, planet_info, planet_houses)")
+    print("  report['transits_rp'] = compute_transits_and_rp(birth_cfg, engine_cfg, cusps)")
+    print("  report['ayanamsa_diff'] = compute_ayanamsa_diff(birth_cfg, engine_cfg)")
+    print("\nThen run: ~/venvs/kp-astro/bin/python run_kp.py")
+
+
+if __name__ == "__main__":
+    main()
+
 === FILE: kp_astro/__init__.py ===
 """
 kp_astro — Modular KP Astrology Calculation & Dashboard Package
@@ -1071,7 +1484,15 @@ def get_kp_report_data(cfg: dict) -> dict:
             cusp_eval=cusp_eval,
         )
 
+    from .enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff
+    _enh_data = {
+        "chart_svg": build_chart_svg_data(planets, cusps, planet_info, planet_houses),
+        "transits_rp": compute_transits_and_rp(birth_cfg, engine_cfg, cusps),
+        "ayanamsa_diff": compute_ayanamsa_diff(birth_cfg, engine_cfg),
+    }
     return {
+        **_enh_data,
+
         "meta": {
             "active_profile": birth_cfg.get("active_profile", birth_cfg["name"]),
             "name": birth_cfg["name"],
@@ -1283,6 +1704,187 @@ def export_dashboard(
     if open_browser:
         webbrowser.open(out_file.resolve().as_uri())
 
+
+=== FILE: kp_astro/enhancements.py ===
+"""
+Modular enhancements for the KP Astrology Engine:
+  - #2 Visual Birth Chart data (South Indian Rasi & Placidus Bhava Chalit)
+  - #3 Current Transits & Ruling Planets (RP) Snapshot
+  - #5 KP vs. Lahiri Ayanamsa Cusp Sub-Lord Diff
+"""
+
+from datetime import datetime, timedelta
+import swisseph as swe
+
+from .constants import AYANAMSA_MAP, NODE_MAP, SIGN_NAMES
+from .chart_math import get_kp_lords, get_bhava
+
+
+def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict) -> dict:
+    """Prepares structured sign- and bhava-grouped data for South Indian SVG rendering."""
+    rasi_boxes = {i: [] for i in range(12)}
+    bhava_boxes = {i: [] for i in range(1, 13)}
+
+    for p, deg in planets.items():
+        info = planet_info[p]
+        sign_idx = int((deg % 360.0) / 30.0)
+        bhava_num = get_bhava(deg, cusps)
+        houses = sorted(planet_houses.get(p, set()))
+        entry = {
+            "name": p,
+            "short": p[:2].upper() if p != "Sooriyan" else "Su",
+            "deg": round(deg % 30.0, 2),
+            "abs_deg": round(deg % 360.0, 4),
+            "sign": info["sign"],
+            "nakshatra": info["nakshatra"],
+            "star_lord": info["star_lord"],
+            "sub_lord": info["sub_lord"],
+            "houses": houses,
+            "bhava": bhava_num,
+        }
+        rasi_boxes[sign_idx].append(entry)
+        bhava_boxes[bhava_num].append(entry)
+
+    # Mark Lagna (Ascendant / Cusp 1)
+    lagna_deg = cusps[0] % 360.0
+    lagna_sign = int(lagna_deg / 30.0)
+    lagna_lords = get_kp_lords(lagna_deg)
+
+    return {
+        "lagna": {
+            "deg": round(lagna_deg % 30.0, 2),
+            "sign_idx": lagna_sign,
+            "sign": lagna_lords["sign"],
+            "star_lord": lagna_lords["star_lord"],
+            "sub_lord": lagna_lords["sub_lord"],
+        },
+        "rasi_boxes": {str(k): v for k, v in rasi_boxes.items()},
+        "bhava_boxes": {str(k): v for k, v in bhava_boxes.items()},
+        "cusps": [
+            {
+                "cusp": i + 1,
+                "deg": round(cusps[i] % 30.0, 2),
+                "sign_idx": int((cusps[i] % 360.0) / 30.0),
+                "sign": SIGN_NAMES[int((cusps[i] % 360.0) / 30.0)],
+            }
+            for i in range(12)
+        ],
+    }
+
+
+def compute_transits_and_rp(birth_cfg: dict, engine_cfg: dict, natal_cusps: list) -> dict:
+    """Computes current slow-mover transits and KP Ruling Planets (RP) at generation time."""
+    ayanamsa_code = AYANAMSA_MAP.get(engine_cfg["ayanamsa"], swe.SIDM_KRISHNAMURTI)
+    swe.set_sid_mode(ayanamsa_code, 0, 0)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    now_local = datetime.now()
+    tz_off = birth_cfg.get("tz_offset_hours", 5.5)
+    utc_now = now_local - timedelta(hours=tz_off)
+    ut_hour = utc_now.hour + utc_now.minute / 60.0 + utc_now.second / 3600.0
+    jd_now = swe.julday(utc_now.year, utc_now.month, utc_now.day, ut_hour)
+
+    # Day Lord (sunrise-independent standard weekday mapping)
+    weekday_lords = {
+        0: "Chandra",   # Mon
+        1: "Sevvai",    # Tue
+        2: "Budhan",    # Wed
+        3: "Guru",      # Thu
+        4: "Sukran",    # Fri
+        5: "Shani",     # Sat
+        6: "Sooriyan",  # Sun
+    }
+    day_lord = weekday_lords[now_local.weekday()]
+
+    moon_pos, _ = swe.calc_ut(jd_now, swe.MOON, flags)
+    moon_lords = get_kp_lords(moon_pos[0] % 360.0)
+
+    cusps_now, _ = swe.houses_ex(jd_now, birth_cfg["lat"], birth_cfg["lon"], b"P", flags)
+    lagna_now_lords = get_kp_lords(cusps_now[0] % 360.0)
+
+    slow_movers = [
+        ("Shani", swe.SATURN),
+        ("Guru", swe.JUPITER),
+        ("Rahu", NODE_MAP.get(engine_cfg["node_type"], swe.MEAN_NODE)),
+    ]
+
+    transits = []
+    rahu_deg = None
+    for name, pid in slow_movers:
+        pos, _ = swe.calc_ut(jd_now, pid, flags)
+        deg = pos[0] % 360.0
+        if name == "Rahu":
+            rahu_deg = deg
+        lords = get_kp_lords(deg)
+        transits.append({
+            "planet": name,
+            "deg": round(deg % 30.0, 2),
+            "sign": lords["sign"],
+            "natal_bhava": get_bhava(deg, natal_cusps),
+            "star_lord": lords["star_lord"],
+            "sub_lord": lords["sub_lord"],
+            "nakshatra": lords["nakshatra"],
+        })
+
+    if rahu_deg is not None:
+        ketu_deg = (rahu_deg + 180.0) % 360.0
+        k_lords = get_kp_lords(ketu_deg)
+        transits.append({
+            "planet": "Ketu",
+            "deg": round(ketu_deg % 30.0, 2),
+            "sign": k_lords["sign"],
+            "natal_bhava": get_bhava(ketu_deg, natal_cusps),
+            "star_lord": k_lords["star_lord"],
+            "sub_lord": k_lords["sub_lord"],
+            "nakshatra": k_lords["nakshatra"],
+        })
+
+    return {
+        "timestamp": now_local.strftime("%Y-%m-%d %H:%M"),
+        "ruling_planets": {
+            "day_lord": day_lord,
+            "moon_sign_lord": moon_lords["sign_lord"],
+            "moon_star_lord": moon_lords["star_lord"],
+            "moon_sub_lord": moon_lords["sub_lord"],
+            "lagna_sign_lord": lagna_now_lords["sign_lord"],
+            "lagna_star_lord": lagna_now_lords["star_lord"],
+            "lagna_sub_lord": lagna_now_lords["sub_lord"],
+        },
+        "transits": transits,
+    }
+
+
+def compute_ayanamsa_diff(birth_cfg: dict, engine_cfg: dict) -> list:
+    """Compares Cusp Sub-Lords across all 12 cusps between KP and LAHIRI ayanamsas."""
+    utc_dt = birth_cfg["datetime"] - timedelta(hours=birth_cfg["tz_offset_hours"])
+    ut_hour = utc_dt.hour + utc_dt.minute / 60.0 + utc_dt.second / 3600.0
+    jd_ut = swe.julday(utc_dt.year, utc_dt.month, utc_dt.day, ut_hour)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    swe.set_sid_mode(swe.SIDM_KRISHNAMURTI, 0, 0)
+    kp_cusps, _ = swe.houses_ex(jd_ut, birth_cfg["lat"], birth_cfg["lon"], b"P", flags)
+
+    swe.set_sid_mode(swe.SIDM_LAHIRI, 0, 0)
+    lah_cusps, _ = swe.houses_ex(jd_ut, birth_cfg["lat"], birth_cfg["lon"], b"P", flags)
+
+    # Restore configured ayanamsa
+    swe.set_sid_mode(AYANAMSA_MAP.get(engine_cfg["ayanamsa"], swe.SIDM_KRISHNAMURTI), 0, 0)
+
+    diffs = []
+    for i in range(12):
+        kp_l = get_kp_lords(kp_cusps[i] % 360.0)
+        la_l = get_kp_lords(lah_cusps[i] % 360.0)
+        diffs.append({
+            "cusp": i + 1,
+            "kp_sign": kp_l["sign"],
+            "kp_deg": round(kp_cusps[i] % 30.0, 2),
+            "kp_sub": kp_l["sub_lord"],
+            "lahiri_sign": la_l["sign"],
+            "lahiri_deg": round(lah_cusps[i] % 30.0, 2),
+            "lahiri_sub": la_l["sub_lord"],
+            "flipped": kp_l["sub_lord"] != la_l["sub_lord"],
+        })
+    return diffs
 
 === FILE: kp_astro/outlook_builder.py ===
 """
@@ -2069,6 +2671,7 @@ def build_yearly_summary(
 
 
 === FILE: kp_astro/topic_addons.py ===
+import re
 """
 kp_astro/topic_addons.py
 Topic-specific KP analyzers:
@@ -2153,7 +2756,6 @@ def analyze_health_body_vulnerabilities(
         "disclaimer": "KP astrological significator emphasis (High >= 6.0 pts, Moderate >= 3.0 pts, Mild < 3.0 pts); not a medical diagnosis.",
     }
 
-import re
 
 def group_body_watchlist_by_year(watchlist: list) -> dict:
     """
@@ -2518,8 +3120,12 @@ import configparser, re
 from pathlib import Path
 
 def _resolve_output_html(cfg_path="kp_config.properties"):
+    prop_path = Path(cfg_path)
+    if not prop_path.is_absolute():
+        prop_path = Path(__file__).resolve().parent / prop_path
+
     c = configparser.ConfigParser()
-    c.read(cfg_path, encoding="utf-8")
+    c.read(prop_path, encoding="utf-8")
     raw = ""
     if "profile" in c:
         raw = c["profile"].get("active_profile", "").strip()
@@ -2549,6 +3155,13 @@ def main():
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="KP Astrology Engine & Dashboard Generator")
+    parser.add_argument("--profile", type=str, help="Override active profile name")
+    parser.add_argument("--topic", type=str, help="Override topic (e.g., job, marriage, education, health)")
+    parser.add_argument("--no-open", action="store_true", help="Generate HTML without opening browser")
+    args = parser.parse_args()
     main()
 
 
@@ -2585,38 +3198,7 @@ if __name__ == "__main__":
 
 
 === FILE: templates/partials/charts_and_peaks.html ===
-<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
-    <div class="grid-2">
-      <div class="card" style="margin-bottom: 0;">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Peak Windows Score Trajectory</div>
-            <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
-          </div>
-          <label class="toggle-clean">
-            <input type="checkbox" id="cleanOnlyToggle" />
-            <span>Clean Only (Hide WARN)</span>
-          </label>
-        </div>
-        <div class="chart-box">
-          <canvas id="peakTrajectoryChart"></canvas>
-        </div>
-      </div>
-
-      <div class="card" style="margin-bottom: 0;">
-        <div class="card-header">
-          <div>
-            <div class="card-title">Planet Strength Scores</div>
-            <div class="card-sub">Weighted KP significator points from target houses</div>
-          </div>
-        </div>
-        <div class="chart-box">
-          <canvas id="planetScoreChart"></canvas>
-        </div>
-      </div>
-    </div>
-
-    <!-- Grouped Peak Windows -->
+<!-- Grouped Peak Windows -->
     <div class="card" id="sec-peak-windows">
       <div class="card-header">
         <div>
@@ -2665,81 +3247,6 @@ if __name__ == "__main__":
       </div>
     </div>
 
-    <!-- Aligned Dasha Timeline -->
-    <div class="card" id="sec-timeline">
-      <div class="card-header">
-        <div>
-          <div class="card-title">Aligned Dasha Timeline</div>
-          <div class="card-sub">Period duration comparison &amp; active Dasha lords in the query window</div>
-        </div>
-      </div>
-      <div class="chart-box" style="height: 210px; margin-bottom: 18px;">
-        <canvas id="timelineDurationChart"></canvas>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Dasha Chain</th>
-              <th>Start</th>
-              <th>End</th>
-              <th>Days</th>
-              <th>Tag &amp; Alerts</th>
-            </tr>
-          </thead>
-          <tbody id="timelineBody"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- House Levels A-D Breakdown & Combined Summary -->
-    <div class="card" id="sec-significators">
-      <div class="card-header">
-        <div>
-          <div class="card-title">House Levels A–D Breakdown &amp; Combined Summary</div>
-          <div class="card-sub">KP 4-fold significator hierarchy for target houses</div>
-        </div>
-      </div>
-      <div class="grid-2" style="margin-bottom: 0;">
-        <div>
-          <div class="card-title" style="font-size: 0.92rem; margin-bottom: 4px;">Combined Master Summary</div>
-          <div class="card-sub" style="margin-bottom: 12px;">Aggregated significators across all target houses</div>
-          <div id="combinedSummaryList"></div>
-        </div>
-        <div>
-          <div class="card-title" style="font-size: 0.92rem; margin-bottom: 4px;">Per-House Breakdown</div>
-          <div class="card-sub" style="margin-bottom: 12px;">Individual house occupants, owners &amp; star lords</div>
-          <div id="perHouseList"></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Cusp Sub-Lord (KP Yes / No Verdicts) -->
-    <div class="card" id="sec-cusp-check">
-      <div class="card-header">
-        <div>
-          <div class="card-title">Cusp Sub-Lord (KP Yes / No Verdicts)</div>
-          <div class="card-sub">Primary cusp promise &amp; engine configuration metadata</div>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Cusp</th>
-              <th>Sign</th>
-              <th>Sub-Lord</th>
-              <th>Sub-Lord Star</th>
-              <th>Signifies</th>
-              <th>Verdict</th>
-            </tr>
-          </thead>
-          <tbody id="cuspTableBody"></tbody>
-        </table>
-      </div>
-    </div>
-
     <!-- Bottom Section: 3-Year Multi-Topic Outlook (Positives & Negatives) -->
     <!-- <div class="card" id="sec-outlook">
       <div class="card-header">
@@ -2769,9 +3276,6 @@ if __name__ == "__main__":
       <div id="yearly-summary-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; margin-top:16px;"></div>
     </div>
   -->
-
-=== FILE: templates/partials/dasha_and_houses.html ===
-
 
 
 === FILE: templates/partials/education_profile.html ===
@@ -2913,6 +3417,175 @@ if __name__ == "__main__":
   </div>
   <div id="yearly-summary-grid" class="profile-grid-3"></div>
 </section>
+
+<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
+    <div class="grid-2">
+      <div class="card" style="margin-bottom: 0;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Peak Windows Score Trajectory</div>
+            <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
+          </div>
+          <label class="toggle-clean">
+            <input type="checkbox" id="cleanOnlyToggle" />
+            <span>Clean Only (Hide WARN)</span>
+          </label>
+        </div>
+        <div class="chart-box">
+          <canvas id="peakTrajectoryChart"></canvas>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 0;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Planet Strength Scores</div>
+            <div class="card-sub">Weighted KP significator points from target houses</div>
+          </div>
+        </div>
+        <div class="chart-box">
+          <canvas id="planetScoreChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Aligned Dasha Timeline -->
+    <div class="card" id="sec-timeline">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Aligned Dasha Timeline</div>
+          <div class="card-sub">Period duration comparison &amp; active Dasha lords in the query window</div>
+        </div>
+      </div>
+      <div class="chart-box" style="height: 210px; margin-bottom: 18px;">
+        <canvas id="timelineDurationChart"></canvas>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Dasha Chain</th>
+              <th>Start</th>
+              <th>End</th>
+              <th>Days</th>
+              <th>Tag &amp; Alerts</th>
+            </tr>
+          </thead>
+          <tbody id="timelineBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- House Levels A-D Breakdown & Combined Summary -->
+    <div class="card" id="sec-significators">
+      <div class="card-header">
+        <div>
+          <div class="card-title">House Levels A–D Breakdown &amp; Combined Summary</div>
+          <div class="card-sub">KP 4-fold significator hierarchy for target houses</div>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom: 0;">
+        <div>
+          <div class="card-title" style="font-size: 0.92rem; margin-bottom: 4px;">Combined Master Summary</div>
+          <div class="card-sub" style="margin-bottom: 12px;">Aggregated significators across all target houses</div>
+          <div id="combinedSummaryList"></div>
+        </div>
+        <div>
+          <div class="card-title" style="font-size: 0.92rem; margin-bottom: 4px;">Per-House Breakdown</div>
+          <div class="card-sub" style="margin-bottom: 12px;">Individual house occupants, owners &amp; star lords</div>
+          <div id="perHouseList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cusp Sub-Lord (KP Yes / No Verdicts) -->
+    <div class="card" id="sec-cusp-check">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Cusp Sub-Lord (KP Yes / No Verdicts)</div>
+          <div class="card-sub">Primary cusp promise &amp; engine configuration metadata</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Cusp</th>
+              <th>Sign</th>
+              <th>Sub-Lord</th>
+              <th>Sub-Lord Star</th>
+              <th>Signifies</th>
+              <th>Verdict</th>
+            </tr>
+          </thead>
+          <tbody id="cuspTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
+<div class="card" id="sec-birth-charts">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Visual Birth Charts (Rasi &amp; Bhava Chalit)</div>
+      <div class="card-subtitle">South Indian SVG layout — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
+    </div>
+  </div>
+  <div class="si-grid" id="si-charts-container"></div>
+</div>
+
+<!-- #3 Current Transits & Ruling Planets (RP) -->
+<div class="card" id="sec-transits-rp">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Current Transits &amp; Ruling Planets (RP)</div>
+      <div class="card-subtitle" id="rp-timestamp">Live snapshot at report generation</div>
+    </div>
+  </div>
+  <div class="rp-grid" id="rp-grid"></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Planet</th>
+          <th>Sign &amp; Degree</th>
+          <th>Natal Bhava</th>
+          <th>Nakshatra</th>
+          <th>Star Lord</th>
+          <th>Sub-Lord</th>
+        </tr>
+      </thead>
+      <tbody id="transits-tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- #5 Ayanamsa Comparison (KP vs. Lahiri) -->
+<div class="card" id="sec-ayanamsa-diff">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Ayanamsa Comparison (KP vs. Lahiri)</div>
+      <div class="card-subtitle">Highlights every Cusp Sub-Lord that flips between KP and Lahiri</div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Cusp</th>
+          <th>KP Sign &amp; Deg</th>
+          <th>KP Sub-Lord</th>
+          <th>Lahiri Sign &amp; Deg</th>
+          <th>Lahiri Sub-Lord</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="ayanamsa-diff-tbody"></tbody>
+    </table>
+  </div>
+</div>
+<div id="chart-tooltip" class="chart-tooltip"></div>
 
 
 === FILE: templates/partials/partner_profile.html ===
@@ -3075,6 +3748,38 @@ if __name__ == "__main__":
       `;
 
       // Nav counts
+            // Dynamic topic-prefixed labels for KPI, Peak Windows, Exact Dates & sidebar links
+      const rawTopic = (meta.topic || "").toString().trim();
+      const topicLabel = rawTopic
+        ? rawTopic
+            .toLowerCase()
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, ch => ch.toUpperCase())
+        : "";
+      if (topicLabel) {
+        // 1. KPI: Top Peak Strength
+        const kpiValEl = document.getElementById("kpiPeakPct");
+        if (kpiValEl && kpiValEl.parentElement) {
+          const kpiLbl = kpiValEl.parentElement.querySelector(".kpi-label");
+          if (kpiLbl) kpiLbl.textContent = `${topicLabel} — Top Peak Strength`;
+        }
+
+        // 2. Section title: Grouped Peak Windows
+        const peakSecTitle = document.querySelector("#sec-peak-windows .card-title");
+        if (peakSecTitle) peakSecTitle.textContent = `${topicLabel} — Grouped Peak Windows`;
+
+        // 3. Section title: Exact Trigger Dates
+        const dateSecTitle = document.querySelector("#sec-exact-dates .card-title");
+        if (dateSecTitle) dateSecTitle.textContent = `${topicLabel} — Exact Trigger Dates`;
+
+        // 4. Sidebar menu: Peak Windows
+        const peakNav = document.querySelector('.nav-link[href="#sec-peak-windows"] span:first-child');
+        if (peakNav) peakNav.textContent = `${topicLabel} — Peak Windows`;
+
+        // 5. Sidebar menu: Exact Dates
+        const dateNav = document.querySelector('.nav-link[href="#sec-exact-dates"] span:first-child');
+        if (dateNav) dateNav.textContent = `${topicLabel} — Exact Dates`;
+      }
       document.getElementById("navPeakCount").textContent = (data.peak_windows || []).length;
       document.getElementById("navDateCount").textContent = (data.exact_dates || []).length;
       document.getElementById("navTimelineCount").textContent = (data.timeline || []).length;
@@ -3631,7 +4336,263 @@ if __name__ == "__main__":
       drawWatchCards();
     }
 
+        // === COLLAPSIBLE_CARDS_START ===
+    function setCardCollapsed(card, collapsed) {
+      if (!card) return;
+      card.classList.toggle("is-collapsed", collapsed);
+      const btn = card.querySelector(":scope > .card-header .collapse-toggle-btn");
+      if (btn) btn.setAttribute("aria-expanded", String(!collapsed));
+    }
+
+    function expandOnlyCard(targetCard) {
+      document.querySelectorAll(".card.is-collapsible, .profile-section-card.is-collapsible").forEach(c => {
+        setCardCollapsed(c, c !== targetCard);
+      });
+      if (targetCard && typeof charts === "object") {
+        setTimeout(() => {
+          Object.values(charts).forEach(ch => {
+            if (ch && typeof ch.resize === "function") ch.resize();
+          });
+        }, 30);
+      }
+    }
+
+    function initCollapsibleCards() {
+      const cards = document.querySelectorAll(".card, .profile-section-card");
+      cards.forEach(card => {
+        if (card.dataset.collapsibleReady === "1") return;
+        const header = card.querySelector(":scope > .card-header");
+        if (!header) return;
+
+        // Move everything after .card-header into a wrapper div
+        const body = document.createElement("div");
+        body.className = "card-collapsible-body";
+        const siblings = [];
+        let el = header.nextElementSibling;
+        while (el) {
+          siblings.push(el);
+          el = el.nextElementSibling;
+        }
+        if (!siblings.length) return;
+        siblings.forEach(s => body.appendChild(s));
+        card.appendChild(body);
+
+        // Add chevron button to header
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "collapse-toggle-btn";
+        btn.setAttribute("aria-label", "Toggle section");
+        btn.setAttribute("aria-expanded", "false");
+        btn.textContent = "▾";
+        header.appendChild(btn);
+
+        card.classList.add("is-collapsible", "is-collapsed");
+        card.dataset.collapsibleReady = "1";
+
+        header.addEventListener("click", (e) => {
+          // Ignore clicks on filter buttons, checkboxes, labels, or links inside the header
+          if (e.target.closest("button:not(.collapse-toggle-btn), input, label, a, select")) {
+            return;
+          }
+          const isCurrentlyCollapsed = card.classList.contains("is-collapsed");
+          if (isCurrentlyCollapsed) {
+            // Accordion: collapse all other cards, expand this one
+            expandOnlyCard(card);
+          } else {
+            // Collapse this card
+            setCardCollapsed(card, true);
+          }
+        });
+      });
+
+      // Sidebar navigation: collapse all others and auto-expand the target card
+      document.querySelectorAll(".nav-link[href^='#']").forEach(link => {
+        link.addEventListener("click", () => {
+          const id = link.getAttribute("href").slice(1);
+          const target = document.getElementById(id);
+          if (target && target.classList.contains("is-collapsible")) {
+            expandOnlyCard(target);
+          }
+        });
+      });
+    }
+    // === COLLAPSIBLE_CARDS_END ===
+
+    
+    // === ENHANCEMENTS #2 #3 #4 #5 ===
+    function renderEnhancements(data) {
+
+      // === BIRTH_CHART_TOP_AND_TITLE ===
+      // 1. Update Birth Chart card title with Name, Rasi, Nakshatra & Lagnam (Tamil names)
+      const bcCard = document.getElementById("sec-birth-charts");
+      if (bcCard && data.chart_svg) {
+        const lagnaSign = (data.chart_svg.lagna && data.chart_svg.lagna.sign) || "-";
+        let moonSign = "-";
+        let moonNak = "-";
+        const rasiBoxes = data.chart_svg.rasi_boxes || {};
+        for (const key of Object.keys(rasiBoxes)) {
+          const found = (rasiBoxes[key] || []).find(p => p.name === "Chandra");
+          if (found) {
+            moonSign = found.sign || "-";
+            moonNak = found.nakshatra || "-";
+            break;
+          }
+        }
+        const nameStr = (data.meta && data.meta.name) || "Sample Chart";
+        const bcTitle = bcCard.querySelector(".card-title");
+        if (bcTitle) {
+          bcTitle.textContent = `${nameStr} — Rasi: ${moonSign} | Nakshatra: ${moonNak} | Lagnam: ${lagnaSign}`;
+        }
+
+        // 2. Move Birth Chart card to the very top above Top Peak Strength KPI row
+        const kpiEl = document.getElementById("kpiPeakPct");
+        const kpiRow = kpiEl ? (kpiEl.closest(".kpi-grid") || kpiEl.closest(".grid-3") || kpiEl.parentElement.parentElement) : null;
+        if (kpiRow && kpiRow.parentNode) {
+          kpiRow.parentNode.insertBefore(bcCard, kpiRow.nextSibling);
+        }
+      }
+
+      // #2 South Indian SVG Charts
+      const chartsWrap = document.getElementById("si-charts-container");
+      const tooltip = document.getElementById("chart-tooltip");
+      if (chartsWrap && data.chart_svg) {
+        const siPos = {
+          11: [0, 0], 0: [1, 0], 1: [2, 0], 2: [3, 0],
+          10: [0, 1],                       3: [3, 1],
+          9:  [0, 2],                       4: [3, 2],
+          8:  [0, 3], 7: [1, 3], 6: [2, 3], 5: [3, 3],
+        };
+        const buildSvg = (title, boxes, isRasi) => {
+          const lagnaIdx = data.chart_svg.lagna.sign_idx;
+          let cells = "";
+          for (let s = 0; s < 12; s++) {
+            const [col, row] = siPos[s];
+            const x = col * 80;
+            const y = row * 80;
+            const isLagna = isRasi && s === lagnaIdx;
+            const items = isRasi ? (boxes[String(s)] || []) : (boxes[String(((s - lagnaIdx + 12) % 12) + 1)] || []);
+            const lbl = isRasi ? (isLagna ? "ASC" : "") : `H${((s - lagnaIdx + 12) % 12) + 1}`;
+            const chips = items.map((p, idx) => {
+              const py = y + 28 + Math.floor(idx / 2) * 16;
+              const px = x + 10 + (idx % 2) * 34;
+              const tip = `${p.name}: ${p.deg}° ${p.sign} | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
+              return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${tip}">${p.short}</text>`;
+            }).join("");
+            cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
+            if (lbl) cells += `<text x="${x + 6}" y="${y + 13}" class="si-cusp-lbl">${lbl}</text>`;
+            cells += chips;
+          }
+          cells += `<text x="160" y="156" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">${title}</text>`;
+          cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${data.chart_svg.lagna.sign} ${data.chart_svg.lagna.deg}°</text>`;
+          return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg></div>`;
+        };
+        chartsWrap.innerHTML =
+          buildSvg("Rasi Chart (D1)", data.chart_svg.rasi_boxes, true) +
+          buildSvg("Bhava Chalit (Placidus)", data.chart_svg.bhava_boxes, false);
+
+        chartsWrap.querySelectorAll(".si-planet-chip").forEach(el => {
+          el.addEventListener("mouseenter", e => {
+            if (!tooltip) return;
+            tooltip.textContent = el.getAttribute("data-tip");
+            tooltip.style.display = "block";
+          });
+          el.addEventListener("mousemove", e => {
+            if (!tooltip) return;
+            tooltip.style.left = (e.clientX + 12) + "px";
+            tooltip.style.top = (e.clientY + 12) + "px";
+          });
+          el.addEventListener("mouseleave", () => {
+            if (tooltip) tooltip.style.display = "none";
+          });
+        });
+      }
+
+      // #3 Current Transits & Ruling Planets (RP)
+      const rpGrid = document.getElementById("rp-grid");
+      const trBody = document.getElementById("transits-tbody");
+      if (data.transits_rp && rpGrid && trBody) {
+        const tsEl = document.getElementById("rp-timestamp");
+        if (tsEl) tsEl.textContent = `Snapshot taken: ${data.transits_rp.timestamp}`;
+        const rp = data.transits_rp.ruling_planets;
+        const rpItems = [
+          ["Day Lord", rp.day_lord],
+          ["Moon Sign / Star / Sub", `${rp.moon_sign_lord} / ${rp.moon_star_lord} / ${rp.moon_sub_lord}`],
+          ["Lagna Sign / Star / Sub", `${rp.lagna_sign_lord} / ${rp.lagna_star_lord} / ${rp.lagna_sub_lord}`],
+        ];
+        rpGrid.innerHTML = rpItems.map(([k, v]) => `<div class="rp-pill"><div class="rp-label">${k}</div><div class="rp-val">${v}</div></div>`).join("");
+        trBody.innerHTML = data.transits_rp.transits.map(t => `
+          <tr>
+            <td><strong>${t.planet}</strong></td>
+            <td>${t.sign} ${t.deg}°</td>
+            <td>H${t.natal_bhava}</td>
+            <td>${t.nakshatra}</td>
+            <td>${t.star_lord}</td>
+            <td>${t.sub_lord}</td>
+          </tr>
+        `).join("");
+      }
+
+      // #5 Ayanamsa Diff
+      const diffBody = document.getElementById("ayanamsa-diff-tbody");
+      if (data.ayanamsa_diff && diffBody) {
+        diffBody.innerHTML = data.ayanamsa_diff.map(d => `
+          <tr class="${d.flipped ? "diff-flip" : ""}">
+            <td>Cusp ${d.cusp}</td>
+            <td>${d.kp_sign} ${d.kp_deg}°</td>
+            <td>${d.kp_sub}</td>
+            <td>${d.lahiri_sign} ${d.lahiri_deg}°</td>
+            <td>${d.lahiri_sub}</td>
+            <td>${d.flipped ? "FLIPPED" : "Same"}</td>
+          </tr>
+        `).join("");
+      }
+
+      // #4 Export Peak Dates (.ics) Button inside Exact Trigger Dates header
+      const exactHeader = document.querySelector("#sec-exact-dates .card-header");
+      if (exactHeader && !document.getElementById("btn-export-ics")) {
+        const btn = document.createElement("button");
+        btn.id = "btn-export-ics";
+        btn.type = "button";
+        btn.className = "btn-ics";
+        btn.textContent = "Export .ics";
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Jyotish Compass//KP Astrology//EN"];
+          const topic = (data.meta && data.meta.topic) || "KP";
+          (data.exact_dates || []).forEach((d, idx) => {
+            const dt = (d.date || "").replace(/-/g, "");
+            if (!dt) return;
+            lines.push("BEGIN:VEVENT");
+            lines.push(`UID:kp-${topic}-${dt}-${idx}@jyotishcompass`);
+            lines.push(`DTSTART;VALUE=DATE:${dt}`);
+            lines.push(`SUMMARY:${topic} Peak Trigger (${d.strength_pct}% / ${d.score} pts)`);
+            lines.push(`DESCRIPTION:${(d.reasons || "").replace(/\n/g, " ")}`);
+            lines.push("END:VEVENT");
+          });
+          lines.push("END:VCALENDAR");
+          const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `kp_peak_dates_${topic.toLowerCase()}.ics`;
+          a.click();
+          URL.revokeObjectURL(url);
+        });
+        exactHeader.appendChild(btn);
+      }
+    }
+
     initDashboard(DATA);
+    renderEnhancements(DATA);
+    initCollapsibleCards();
+
+    // === BIRTH_CHARTS_SIDEBAR_ORDER ===
+    const _dashNav = document.querySelector(".nav-link[href='#sec-dashboard']");
+    const _bcNav = document.querySelector(".nav-link[href='#sec-birth-charts']");
+    if (_dashNav && _bcNav && _dashNav.parentNode) {
+      _dashNav.parentNode.insertBefore(_bcNav, _dashNav.nextSibling);
+    }
+
   
 document.addEventListener("click", function(e) {
   const a = e.target.closest(
@@ -3687,19 +4648,26 @@ document.addEventListener("click", function(e) {
         <a class="nav-link active" href="#sec-dashboard">
           <span>Dashboard</span>
         </a>
-        <!-- <a class="nav-link" href="#job-profile-section" id="nav-job-profile" style="display: none;">
-          <span>Job &amp; Role Profile</span>
-        </a>
-        <a class="nav-link" href="#education-profile-section" id="nav-education-profile" style="display: none;">
-          <span>Education Profile</span>
-        </a> -->
-        <a class="nav-link" href="#sec-peak-windows">
+                <a class="nav-link" href="#sec-birth-charts"><span>Birth Charts</span></a>
+<a class="nav-link" href="#sec-peak-windows">
           <span>Peak Windows</span>
           <span class="nav-count" id="navPeakCount">0</span>
         </a>
         <a class="nav-link" href="#sec-exact-dates">
           <span>Exact Dates</span>
           <span class="nav-count" id="navDateCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-outlook">
+          <span>Multi-Year Outlook</span>
+          <span class="nav-count" id="navOutlookCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-body-watchlist">
+          <span>Body-Part Sensitivity</span>
+          <span class="nav-count">5Y</span>
+        </a>
+        <a class="nav-link" href="#sec-yearly-summary">
+          <span>Yearly Summary</span>
+          <span class="nav-count" id="nav-badge-yearly">5Y</span>
         </a>
         <a class="nav-link" href="#sec-timeline">
           <span>Dasha Timeline</span>
@@ -3711,14 +4679,8 @@ document.addEventListener("click", function(e) {
         <a class="nav-link" href="#sec-cusp-check">
           <span>Cusp Check &amp; Meta</span>
         </a>
-        <a class="nav-link" href="#sec-outlook">
-          <span>Multi-Year Outlook</span>
-          <span class="nav-count" id="navOutlookCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-yearly-summary">
-          <span>Yearly Summary</span>
-          <span class="nav-count" id="nav-badge-yearly">5Y</span>
-        </a>
+<a class="nav-link" href="#sec-transits-rp"><span>Transits &amp; RP</span></a>
+        <a class="nav-link" href="#sec-ayanamsa-diff"><span>KP vs Lahiri</span></a>
       </nav>
     </div>
 
@@ -4493,3 +5455,413 @@ document.addEventListener("click", function(e) {
   color: var(--text-muted);
   line-height: 1.35;
 }
+/* Hide duplicate Body-Part Sensitivity box inside Health & Vitality card */
+#sec-outlook .body-watch-box {
+  display: none !important;
+}
+
+/* === Collapsible Cards === */
+.card.is-collapsible > .card-header,
+.profile-section-card.is-collapsible > .card-header {
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.card.is-collapsible:not(.is-collapsed) > .card-header,
+.profile-section-card.is-collapsible:not(.is-collapsed) > .card-header {
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.collapse-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-left: 8px;
+  transition: transform 0.2s ease, background 0.15s ease;
+}
+.collapse-toggle-btn:hover {
+  background: var(--accent-glow);
+  border-color: var(--accent);
+}
+.is-collapsed .collapse-toggle-btn {
+  transform: rotate(-90deg);
+}
+.card-collapsible-body {
+  overflow: hidden;
+}
+.is-collapsed > .card-collapsible-body {
+  display: none !important;
+}
+
+/* Fix Yearly Summary grid after collapsible wrapper */
+#sec-yearly-summary #yearly-summary-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)) !important;
+  gap: 14px !important;
+  align-items: stretch !important;
+}
+
+/* === Enhancements #2 #3 #4 #5 === */
+.si-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+}
+.si-chart-wrap {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+.si-chart-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 8px;
+  text-align: center;
+}
+.si-svg {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+.si-cell {
+  fill: var(--surface);
+  stroke: var(--border-light);
+  stroke-width: 1.5;
+}
+.si-cell-lagna {
+  fill: rgba(45, 212, 191, 0.12);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.si-planet-chip {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--text);
+}
+.si-cusp-lbl {
+  font-size: 9px;
+  fill: var(--text-muted);
+}
+.chart-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  display: none;
+}
+.rp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.rp-pill {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.rp-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+.rp-val {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-top: 2px;
+}
+.diff-flip {
+  background: rgba(245, 158, 11, 0.14) !important;
+  font-weight: 700;
+}
+.btn-ics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+}
+.btn-ics:hover {
+  background: var(--accent-glow);
+}
+
+/* #4 Print / PDF View — preserves active theme (Dark or Light) */
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .sidebar, .collapse-toggle-btn, .btn-ics, .filter-pills, .toggle-row {
+    display: none !important;
+  }
+  html, body, .main-content {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+  .card, .profile-section-card {
+    break-inside: avoid;
+    box-shadow: none !important;
+    margin-bottom: 14px !important;
+  }
+  .is-collapsed > .card-collapsible-body {
+    display: block !important;
+  }
+  #sec-yearly-summary #yearly-summary-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}
+
+
+=== FILE: update_birth_chart_layout.py ===
+#!/usr/bin/env python3
+"""
+Updates the KP Astrology Dashboard:
+  1. Updates the Birth Charts card title to:
+     "<Name> — Rasi: <Tamil> | Nakshatra: <Tamil> | Lagnam: <Tamil>"
+  2. Moves #sec-birth-charts to the top of the page above the KPI row (Top Peak Strength).
+  3. Moves the #sec-birth-charts sidebar link to right below Dashboard.
+Creates .bak backups before modifying any file.
+"""
+
+import re
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SIDEBAR_FILE = ROOT / "templates" / "partials" / "sidebar.html"
+SCRIPTS_FILE = ROOT / "templates" / "partials" / "scripts.html"
+
+
+def backup_and_write(path: Path, text: str, label: str) -> None:
+    bak = path.with_suffix(path.suffix + ".bak")
+    shutil.copy2(path, bak)
+    path.write_text(text, encoding="utf-8")
+    print(f"[FIXED] {label} -> {path.relative_to(ROOT)} (backup: {bak.name})")
+
+
+def move_sidebar_link() -> None:
+    if not SIDEBAR_FILE.exists():
+        print("[ERROR] templates/partials/sidebar.html not found")
+        return
+
+    text = SIDEBAR_FILE.read_text(encoding="utf-8")
+    # Remove any existing Birth Charts link first
+    link_re = re.compile(r'[ \t]*<a\b[^>]*href="#sec-birth-charts"[^>]*>[\s\S]*?</a>\s*\n?')
+    m = link_re.search(text)
+    if not m:
+        print("[WARN] Could not find #sec-birth-charts link in sidebar.html")
+        return
+
+    birth_link = '        <a class="nav-link" href="#sec-birth-charts"><span>Birth Charts</span></a>\n'
+    cleaned = text[: m.start()] + text[m.end() :]
+
+    # Insert right after the Dashboard link (#sec-dashboard)
+    dash_re = re.compile(r'([ \t]*<a\b[^>]*href="#sec-dashboard"[^>]*>[\s\S]*?</a>\s*\n?)')
+    dm = dash_re.search(cleaned)
+    if not dm:
+        print("[WARN] Could not find #sec-dashboard link in sidebar.html")
+        return
+
+    new_text = cleaned[: dm.end()] + birth_link + cleaned[dm.end() :]
+    backup_and_write(SIDEBAR_FILE, new_text, "Moved Birth Charts link right below Dashboard")
+
+
+def update_js() -> None:
+    if not SCRIPTS_FILE.exists():
+        print("[ERROR] templates/partials/scripts.html not found")
+        return
+
+    text = SCRIPTS_FILE.read_text(encoding="utf-8")
+    marker = "// === BIRTH_CHART_TOP_AND_TITLE ==="
+    if marker in text:
+        print("[OK] Birth chart title & top-placement snippet already present in scripts.html")
+        return
+
+    snippet = f"""
+      {marker}
+      // 1. Update Birth Chart card title with Name, Rasi, Nakshatra & Lagnam (Tamil names)
+      const bcCard = document.getElementById("sec-birth-charts");
+      if (bcCard && data.chart_svg) {{
+        const lagnaSign = (data.chart_svg.lagna && data.chart_svg.lagna.sign) || "-";
+        let moonSign = "-";
+        let moonNak = "-";
+        const rasiBoxes = data.chart_svg.rasi_boxes || {{}};
+        for (const key of Object.keys(rasiBoxes)) {{
+          const found = (rasiBoxes[key] || []).find(p => p.name === "Chandra");
+          if (found) {{
+            moonSign = found.sign || "-";
+            moonNak = found.nakshatra || "-";
+            break;
+          }}
+        }}
+        const nameStr = (data.meta && data.meta.name) || "Sample Chart";
+        const bcTitle = bcCard.querySelector(".card-title");
+        if (bcTitle) {{
+          bcTitle.textContent = `${{nameStr}} — Rasi: ${{moonSign}} | Nakshatra: ${{moonNak}} | Lagnam: ${{lagnaSign}}`;
+        }}
+
+        // 2. Move Birth Chart card to the very top above Top Peak Strength KPI row
+        const kpiEl = document.getElementById("kpiPeakPct");
+        const kpiRow = kpiEl ? (kpiEl.closest(".kpi-grid") || kpiEl.closest(".grid-3") || kpiEl.parentElement.parentElement) : null;
+        if (kpiRow && kpiRow.parentNode) {{
+          kpiRow.parentNode.insertBefore(bcCard, kpiRow);
+        }}
+      }}
+"""
+
+    anchor = "function renderEnhancements(data) {"
+    idx = text.find(anchor)
+    if idx == -1:
+        print("[ERROR] Could not find `function renderEnhancements(data)` in scripts.html")
+        return
+
+    insert_pos = idx + len(anchor)
+    new_text = text[:insert_pos] + "\n" + snippet + text[insert_pos:]
+    backup_and_write(SCRIPTS_FILE, new_text, "Added dynamic Birth Chart title & top placement")
+
+
+def main() -> None:
+    move_sidebar_link()
+    update_js()
+    print("\nNow run: ~/venvs/kp-astro/bin/python run_kp.py")
+
+
+if __name__ == "__main__":
+    main()
+
+=== FILE: wire_enhancements.py ===
+#!/usr/bin/env python3
+"""
+Automatically wires kp_astro/enhancements.py into get_kp_report_data()
+so chart_svg, transits_rp, and ayanamsa_diff are included in the report JSON.
+Creates a .bak backup before modifying any file.
+"""
+
+import re
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+
+def find_report_file() -> Path | None:
+    candidates = [
+        ROOT / "kp_astro" / "dashboard_builder.py",
+        ROOT / "kp_astro" / "report_builder.py",
+        ROOT / "kp_astro" / "engine.py",
+        ROOT / "kp_engine.py",
+    ]
+    for p in candidates:
+        if p.exists() and "def get_kp_report_data(" in p.read_text(encoding="utf-8"):
+            return p
+    # Fallback search anywhere in kp_astro/
+    for p in (ROOT / "kp_astro").rglob("*.py"):
+        if "def get_kp_report_data(" in p.read_text(encoding="utf-8"):
+            return p
+    return None
+
+
+def main() -> None:
+    target = find_report_file()
+    if not target:
+        print("[ERROR] Could not find `def get_kp_report_data(` in your project.")
+        return
+
+    text = target.read_text(encoding="utf-8")
+    if "compute_ayanamsa_diff(" in text:
+        print(f"[OK] {target.relative_to(ROOT)} already calls enhancements.py")
+        return
+
+    # 1. Determine relative vs package import
+    in_pkg = target.parent.name == "kp_astro"
+    imp_line = (
+        "from .enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff"
+        if in_pkg
+        else "from kp_astro.enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff"
+    )
+
+    # 2. Match the final `return {` inside get_kp_report_data()
+    fn_idx = text.find("def get_kp_report_data(")
+    return_m = re.search(r"([ \t]+)return\s*\{", text[fn_idx:])
+    if not return_m:
+        print(f"[ERROR] Could not find `return {{` inside get_kp_report_data() in {target.relative_to(ROOT)}")
+        return
+
+    indent = return_m.group(1)
+    insert_pos = fn_idx + return_m.start()
+
+    # Check whether `planet_info` and `planet_houses` are unpacked or discarded as `_`
+    unpack_m = re.search(
+        r"([ \t]+)_,\s*levels,\s*_,\s*cusp_eval\s*=\s*analyze_kp_significators\(planets,\s*cusps\)",
+        text[fn_idx:],
+    )
+    new_text = text
+    if unpack_m:
+        abs_s = fn_idx + unpack_m.start()
+        abs_e = fn_idx + unpack_m.end()
+        repl = f"{unpack_m.group(1)}planet_info, levels, planet_houses, cusp_eval = analyze_kp_significators(planets, cusps)"
+        new_text = new_text[:abs_s] + repl + new_text[abs_e:]
+        # Adjust insert_pos after replacement length delta
+        insert_pos += len(repl) - (abs_e - abs_s)
+
+    # Build the payload wrapper so we don't have to alter existing return dict keys
+    hook_code = (
+        f"{indent}{imp_line}\n"
+        f"{indent}_enh_data = {{\n"
+        f'{indent}    "chart_svg": build_chart_svg_data(planets, cusps, planet_info, planet_houses),\n'
+        f'{indent}    "transits_rp": compute_transits_and_rp(birth_cfg, engine_cfg, cusps),\n'
+        f'{indent}    "ayanamsa_diff": compute_ayanamsa_diff(birth_cfg, engine_cfg),\n'
+        f"{indent}}}\n"
+        f"{indent}return {{\n"
+        f"{indent}    **_enh_data,\n"
+    )
+
+    ret_abs_start = insert_pos
+    ret_abs_end = insert_pos + len(return_m.group(0))
+    new_text = new_text[:ret_abs_start] + hook_code + new_text[ret_abs_end:]
+
+    bak = target.with_suffix(target.suffix + ".bak")
+    shutil.copy2(target, bak)
+    target.write_text(new_text, encoding="utf-8")
+    print(f"[FIXED] Wired enhancements.py into {target.relative_to(ROOT)} (backup: {bak.name})")
+    print("\nNow run: ~/venvs/kp-astro/bin/python run_kp.py")
+
+
+if __name__ == "__main__":
+    main()
