@@ -55,6 +55,7 @@
     function setupScrollSpy() {
       const sections = [
         "sec-dashboard",
+        "sec-birth-charts",
         "partner-profile-section",
         "job-profile-section",
         "education-profile-section",
@@ -63,6 +64,8 @@
         "sec-timeline",
         "sec-significators",
         "sec-cusp-check",
+        "sec-transits-rp",
+        "sec-ayanamsa-diff",
         "sec-outlook",
         "sec-body-watchlist",
         "sec-yearly-summary"
@@ -844,7 +847,7 @@
               const py = y + 28 + Math.floor(idx / 2) * 16;
               const px = x + 10 + (idx % 2) * 34;
               const tip = `${p.name}: ${p.deg}° ${p.sign} | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
-              return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${tip}">${p.short}</text>`;
+              return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${escapeHtml(tip)}">${p.short}</text>`;
             }).join("");
             cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
             if (lbl) cells += `<text x="${x + 6}" y="${y + 13}" class="si-cusp-lbl">${lbl}</text>`;
