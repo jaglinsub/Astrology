@@ -146,3 +146,66 @@
         </table>
       </div>
     </div>
+
+<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
+<div class="card" id="sec-birth-charts">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Visual Birth Charts (Rasi &amp; Bhava Chalit)</div>
+      <div class="card-subtitle">South Indian SVG layout — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
+    </div>
+  </div>
+  <div class="si-grid" id="si-charts-container"></div>
+</div>
+
+<!-- #3 Current Transits & Ruling Planets (RP) -->
+<div class="card" id="sec-transits-rp">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Current Transits &amp; Ruling Planets (RP)</div>
+      <div class="card-subtitle" id="rp-timestamp">Live snapshot at report generation</div>
+    </div>
+  </div>
+  <div class="rp-grid" id="rp-grid"></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Planet</th>
+          <th>Sign &amp; Degree</th>
+          <th>Natal Bhava</th>
+          <th>Nakshatra</th>
+          <th>Star Lord</th>
+          <th>Sub-Lord</th>
+        </tr>
+      </thead>
+      <tbody id="transits-tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- #5 Ayanamsa Comparison (KP vs. Lahiri) -->
+<div class="card" id="sec-ayanamsa-diff">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Ayanamsa Comparison (KP vs. Lahiri)</div>
+      <div class="card-subtitle">Highlights every Cusp Sub-Lord that flips between KP and Lahiri</div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Cusp</th>
+          <th>KP Sign &amp; Deg</th>
+          <th>KP Sub-Lord</th>
+          <th>Lahiri Sign &amp; Deg</th>
+          <th>Lahiri Sub-Lord</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="ayanamsa-diff-tbody"></tbody>
+    </table>
+  </div>
+</div>
+<div id="chart-tooltip" class="chart-tooltip"></div>

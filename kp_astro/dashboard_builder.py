@@ -183,7 +183,15 @@ def get_kp_report_data(cfg: dict) -> dict:
             cusp_eval=cusp_eval,
         )
 
+    from .enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff
+    _enh_data = {
+        "chart_svg": build_chart_svg_data(planets, cusps, planet_info, planet_houses),
+        "transits_rp": compute_transits_and_rp(birth_cfg, engine_cfg, cusps),
+        "ayanamsa_diff": compute_ayanamsa_diff(birth_cfg, engine_cfg),
+    }
     return {
+        **_enh_data,
+
         "meta": {
             "active_profile": birth_cfg.get("active_profile", birth_cfg["name"]),
             "name": birth_cfg["name"],

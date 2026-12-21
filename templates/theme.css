@@ -808,3 +808,136 @@
   gap: 14px !important;
   align-items: stretch !important;
 }
+
+/* === Enhancements #2 #3 #4 #5 === */
+.si-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+}
+.si-chart-wrap {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+}
+.si-chart-title {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 8px;
+  text-align: center;
+}
+.si-svg {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+.si-cell {
+  fill: var(--surface);
+  stroke: var(--border-light);
+  stroke-width: 1.5;
+}
+.si-cell-lagna {
+  fill: rgba(45, 212, 191, 0.12);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.si-planet-chip {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--text);
+}
+.si-cusp-lbl {
+  font-size: 9px;
+  fill: var(--text-muted);
+}
+.chart-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  display: none;
+}
+.rp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.rp-pill {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.rp-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+.rp-val {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--accent);
+  margin-top: 2px;
+}
+.diff-flip {
+  background: rgba(245, 158, 11, 0.14) !important;
+  font-weight: 700;
+}
+.btn-ics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 8px;
+}
+.btn-ics:hover {
+  background: var(--accent-glow);
+}
+
+/* #4 Print / PDF View — preserves active theme (Dark or Light) */
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .sidebar, .collapse-toggle-btn, .btn-ics, .filter-pills, .toggle-row {
+    display: none !important;
+  }
+  html, body, .main-content {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+  .card, .profile-section-card {
+    break-inside: avoid;
+    box-shadow: none !important;
+    margin-bottom: 14px !important;
+  }
+  .is-collapsed > .card-collapsible-body {
+    display: block !important;
+  }
+  #sec-yearly-summary #yearly-summary-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+  }
+}

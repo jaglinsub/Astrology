@@ -16,8 +16,10 @@ kp_report_out_*.html
 fix_*.py
 modularize_*.py
 cleanup_*.py
+*.bak
 
 # macOS & IDE metadata
 .DS_Store
 .vscode/
 .idea/
+*.bak

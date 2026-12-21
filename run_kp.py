@@ -37,4 +37,11 @@ def main():
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="KP Astrology Engine & Dashboard Generator")
+    parser.add_argument("--profile", type=str, help="Override active profile name")
+    parser.add_argument("--topic", type=str, help="Override topic (e.g., job, marriage, education, health)")
+    parser.add_argument("--no-open", action="store_true", help="Generate HTML without opening browser")
+    args = parser.parse_args()
     main()
