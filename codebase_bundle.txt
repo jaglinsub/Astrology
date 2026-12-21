@@ -1,0 +1,4495 @@
+=== FILE: kp_astro/__init__.py ===
+"""
+kp_astro — Modular KP Astrology Calculation & Dashboard Package
+"""
+
+from .config_loader import load_config_from_properties
+from .dashboard_builder import get_kp_report_data, export_dashboard
+from .console_printer import print_console_report
+
+__all__ = ["load_config_from_properties", "get_kp_report_data", "export_dashboard", "print_console_report"]
+
+
+=== FILE: kp_astro/chart_math.py ===
+"""
+kp_astro/chart_math.py
+Core KP Astrological calculations: Swiss Ephemeris positions, Placidus cusps,
+Sign/Star/Sub-Lords, House Significators (Levels A-D), and Cusp Yes/No checks.
+"""
+
+from datetime import timedelta
+import swisseph as swe
+from .constants import (
+    AYANAMSA_MAP,
+    NODE_MAP,
+    SIGN_NAMES,
+    SIGN_LORDS,
+    PLANET_CYCLE,
+    DASHA_YEARS,
+    NAKSHATRA_NAMES,
+    NAK_SPAN,
+    LEVEL_WEIGHTS,
+)
+
+
+def get_kp_lords(deg: float) -> dict:
+    deg = deg % 360.0
+    sign_idx = int(deg / 30.0)
+    sign_lord = SIGN_LORDS[sign_idx]
+
+    nak_idx = int(deg / NAK_SPAN)
+    star_lord = PLANET_CYCLE[nak_idx % 9]
+    nak_start = nak_idx * NAK_SPAN
+    offset_in_nak = deg - nak_start
+
+    start_planet_idx = PLANET_CYCLE.index(star_lord)
+    accumulated = 0.0
+    sub_lord = star_lord
+    for i in range(9):
+        p = PLANET_CYCLE[(start_planet_idx + i) % 9]
+        sub_span = (DASHA_YEARS[p] / 120.0) * NAK_SPAN
+        if accumulated <= offset_in_nak < accumulated + sub_span + 1e-12:
+            sub_lord = p
+            break
+        accumulated += sub_span
+
+    return {
+        "sign": SIGN_NAMES[sign_idx],
+        "nakshatra": NAKSHATRA_NAMES[nak_idx],
+        "sign_lord": sign_lord,
+        "star_lord": star_lord,
+        "sub_lord": sub_lord,
+    }
+
+
+def compute_kp_chart(birth_cfg: dict, engine_cfg: dict):
+    swe.set_sid_mode(AYANAMSA_MAP[engine_cfg["ayanamsa"]], 0, 0)
+
+    utc_dt = birth_cfg["datetime"] - timedelta(hours=birth_cfg["tz_offset_hours"])
+    ut_hour = utc_dt.hour + utc_dt.minute / 60.0 + utc_dt.second / 3600.0
+    jd_ut = swe.julday(utc_dt.year, utc_dt.month, utc_dt.day, ut_hour)
+
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    planet_ids = {
+        "Sooriyan": swe.SUN,
+        "Chandra": swe.MOON,
+        "Sevvai": swe.MARS,
+        "Budhan": swe.MERCURY,
+        "Guru": swe.JUPITER,
+        "Sukran": swe.VENUS,
+        "Shani": swe.SATURN,
+        "Rahu": NODE_MAP[engine_cfg["node_type"]],
+    }
+
+    planets = {}
+    for name, pid in planet_ids.items():
+        pos, _ = swe.calc_ut(jd_ut, pid, flags)
+        planets[name] = pos[0] % 360.0
+    planets["Ketu"] = (planets["Rahu"] + 180.0) % 360.0
+
+    cusps_raw, _ = swe.houses_ex(jd_ut, birth_cfg["lat"], birth_cfg["lon"], b'P', flags)
+    cusps = [c % 360.0 for c in cusps_raw[:12]]
+
+    return planets, cusps
+
+
+def get_bhava(deg: float, cusps: list) -> int:
+    for i in range(12):
+        start = cusps[i]
+        end = cusps[(i + 1) % 12]
+        if start < end:
+            if start <= deg < end:
+                return i + 1
+        else:
+            if deg >= start or deg < end:
+                return i + 1
+    return 1
+
+
+def analyze_kp_significators(planets: dict, cusps: list):
+    planet_info = {p: {"deg": deg, **get_kp_lords(deg)} for p, deg in planets.items()}
+    occupants = {h: [] for h in range(1, 13)}
+    for p, deg in planets.items():
+        occupants[get_bhava(deg, cusps)].append(p)
+
+    owners = {h: SIGN_LORDS[int(cusps[h - 1] / 30.0)] for h in range(1, 13)}
+
+    levels = {}
+    planet_houses = {p: set() for p in planets}
+
+    for h in range(1, 13):
+        lvl_b = occupants[h]
+        lvl_a = [p for p, info in planet_info.items() if info["star_lord"] in lvl_b]
+        lvl_d = [owners[h]]
+        lvl_c = [p for p, info in planet_info.items() if info["star_lord"] in lvl_d]
+        levels[h] = {"A": lvl_a, "B": lvl_b, "C": lvl_c, "D": lvl_d}
+
+        for p in set(lvl_a + lvl_b + lvl_c + lvl_d):
+            planet_houses[p].add(h)
+
+    cusp_analysis = {}
+    for h in range(1, 13):
+        c_info = get_kp_lords(cusps[h - 1])
+        sub_lord = c_info["sub_lord"]
+        sub_star_lord = planet_info[sub_lord]["star_lord"]
+        delivered_houses = sorted(planet_houses[sub_star_lord] | planet_houses[sub_lord])
+        cusp_analysis[h] = {
+            "cusp_deg": round(cusps[h - 1], 4),
+            "sign": c_info["sign"],
+            "star_lord": c_info["star_lord"],
+            "sub_lord": sub_lord,
+            "sub_lord_star": sub_star_lord,
+            "signifies_houses": delivered_houses,
+        }
+
+    return planet_info, levels, planet_houses, cusp_analysis
+
+
+def build_combined_summary(levels: dict, target_houses: tuple) -> tuple:
+    combined = {"A": [], "B": [], "C": [], "D": []}
+    planet_scores = {p: 0.0 for p in PLANET_CYCLE}
+
+    for lvl in ("A", "B", "C", "D"):
+        seen = set()
+        for h in target_houses:
+            for p in levels[h][lvl]:
+                planet_scores[p] += LEVEL_WEIGHTS[lvl]
+                if p not in seen:
+                    seen.add(p)
+                    combined[lvl].append(p)
+
+    return combined, planet_scores
+
+
+def get_negative_planet_alerts(levels: dict, neg_houses: tuple) -> dict:
+    strong_neg_planets = set()
+    all_neg_map = {p: [] for p in PLANET_CYCLE}
+
+    for h in neg_houses:
+        for lvl in ("A", "B", "C", "D"):
+            for p in levels[h][lvl]:
+                if lvl in ("A", "B"):
+                    strong_neg_planets.add(p)
+                entry = f"H{h}({lvl})"
+                if entry not in all_neg_map[p]:
+                    all_neg_map[p].append(entry)
+
+    return {
+        "strong_ab": strong_neg_planets,
+        "details": {p: v for p, v in all_neg_map.items() if v},
+    }
+
+
+def evaluate_cusps_for_preset(cusp_eval: dict, preset: dict, neg_alerts: dict) -> list:
+    target_cusps = preset["cusps"]
+    target_houses = preset["houses"]
+    neg_houses = preset.get("neg_houses", (8, 12))
+
+    cusp_checks = []
+    for h in target_cusps:
+        c = cusp_eval[h]
+        hits = [x for x in c["signifies_houses"] if x in target_houses]
+        neg_hits = [x for x in c["signifies_houses"] if x in neg_houses]
+        sub_strong_neg = c["sub_lord"] in neg_alerts["strong_ab"] or c["sub_lord_star"] in neg_alerts["strong_ab"]
+
+        if hits and not neg_hits:
+            verdict = f"YES (Clean Promise {hits})"
+            status = "yes"
+        elif hits and neg_hits:
+            verdict = f"YES WITH DELAY/OBSTACLES (Hits {hits}, Neg {neg_hits})"
+            status = "delay"
+        elif neg_hits:
+            verdict = f"NO / BLOCKED (Only Neg {neg_hits})"
+            status = "no"
+        else:
+            verdict = f"NEUTRAL / WEAK (Neither Target nor Neg; Signifies {c['signifies_houses']})"
+            status = "neutral"
+
+        cusp_checks.append({
+            "cusp": h,
+            "sign": c["sign"],
+            "sub_lord": c["sub_lord"],
+            "sub_lord_star": c["sub_lord_star"],
+            "signifies": c["signifies_houses"],
+            "hits": hits,
+            "neg_hits": neg_hits,
+            "verdict": verdict,
+            "status": status,
+            "warn": bool(12 in neg_hits or sub_strong_neg),
+        })
+    return cusp_checks
+
+
+=== FILE: kp_astro/config_loader.py ===
+"""
+kp_astro/config_loader.py
+Loads KP configuration from kp_config.properties and resolves the active profile.
+"""
+
+import configparser
+from datetime import datetime
+from pathlib import Path
+from .constants import DEFAULT_CONFIG, BUILT_IN_PROFILES
+
+
+def _parse_birth_section(section, fallback: dict) -> dict:
+    """Helper to parse birth fields from a configparser section."""
+    data = dict(fallback)
+    if "name" in section and section["name"].strip():
+        data["name"] = section["name"].strip()
+    dob_str = section.get("dob", data["datetime"].strftime("%Y-%m-%d")).strip()
+    tob_str = section.get("tob", data["datetime"].strftime("%H:%M:%S")).strip()
+    data["datetime"] = datetime.strptime(f"{dob_str} {tob_str}", "%Y-%m-%d %H:%M:%S")
+    data["tz_offset_hours"] = section.getfloat("tz_offset_hours", data["tz_offset_hours"])
+    data["lat"] = section.getfloat("lat", data["lat"])
+    data["lon"] = section.getfloat("lon", data["lon"])
+    return data
+
+
+def load_config_from_properties(
+    filepath: str = "kp_config.properties",
+    active_profile: str = None,
+) -> dict:
+    """
+    Loads KP configuration from kp_config.properties and resolves the active profile.
+
+    Profile resolution priority:
+      1. Explicit `active_profile` argument passed to load_config_from_properties(...)
+      2. `active_profile = ...` inside `[birth]` or `[profile]` in kp_config.properties
+      3. `[birth] name = ...` in kp_config.properties (used directly as the active profile key)
+
+    Matching profile section lookup (case-insensitive):
+      - Looks for `[profile.<name>]` or `[<name>]` in kp_config.properties (e.g. `[profile.Mitra]` or `[Mitra]`)
+      - Falls back to `BUILT_IN_PROFILES` or `[birth]` values, and ensures `cfg["birth"]["name"]` reflects the active profile.
+    """
+    prop_path = Path(filepath)
+    if not prop_path.is_absolute():
+        # Resolve relative to project root (parent of kp_astro/)
+        project_root = Path(__file__).resolve().parent.parent
+        candidate_root = project_root / prop_path
+        if candidate_root.exists():
+            prop_path = candidate_root
+        else:
+            prop_path = Path.cwd() / prop_path
+
+    if not prop_path.exists():
+        raise FileNotFoundError(f"Properties file not found: {prop_path}")
+
+    parser = configparser.ConfigParser()
+    parser.read(prop_path, encoding="utf-8")
+
+    cfg = {
+        "birth": dict(DEFAULT_CONFIG["birth"]),
+        "engine": dict(DEFAULT_CONFIG["engine"]),
+        "query": dict(DEFAULT_CONFIG["query"]),
+        "outlook": dict(DEFAULT_CONFIG["outlook"]),
+    }
+
+    # Build a case-insensitive map of all sections in the properties file
+    section_lookup = {sec.lower(): sec for sec in parser.sections()}
+
+    # 1. Load base [birth] section first if present
+    if "birth" in section_lookup:
+        b_sec = parser[section_lookup["birth"]]
+        cfg["birth"] = _parse_birth_section(b_sec, cfg["birth"])
+
+    # 2. Determine active_profile:
+    #    Priority: function arg -> [profile] active_profile -> [birth] active_profile -> [birth] name
+    resolved_profile = active_profile
+    if not resolved_profile and "profile" in section_lookup:
+        resolved_profile = parser[section_lookup["profile"]].get("active_profile", "").strip()
+    if not resolved_profile and "birth" in section_lookup:
+        resolved_profile = parser[section_lookup["birth"]].get("active_profile", "").strip()
+    if not resolved_profile:
+        resolved_profile = cfg["birth"]["name"].strip()
+
+    profile_key = resolved_profile.lower()
+
+    # 3. Apply profile-specific overrides if a matching profile section or built-in preset exists
+    matched_section = None
+    for candidate in (f"profile.{profile_key}", f"birth.{profile_key}", profile_key):
+        if candidate in section_lookup and candidate != "birth":
+            matched_section = parser[section_lookup[candidate]]
+            break
+
+    if profile_key in BUILT_IN_PROFILES:
+        cfg["birth"] = dict(BUILT_IN_PROFILES[profile_key])
+
+    if matched_section is not None:
+        cfg["birth"] = _parse_birth_section(matched_section, cfg["birth"])
+
+    # Always synchronize [birth] name with the active profile label
+    if matched_section is None or "name" not in matched_section:
+        if profile_key in BUILT_IN_PROFILES:
+            cfg["birth"]["name"] = BUILT_IN_PROFILES[profile_key]["name"]
+        elif resolved_profile:
+            cfg["birth"]["name"] = resolved_profile
+
+    cfg["birth"]["active_profile"] = cfg["birth"]["name"]
+
+    # 4. Load [engine], [query], [outlook] sections
+    if "engine" in section_lookup:
+        e = parser[section_lookup["engine"]]
+        cfg["engine"]["ayanamsa"] = e.get("ayanamsa", cfg["engine"]["ayanamsa"]).upper()
+        cfg["engine"]["node_type"] = e.get("node_type", cfg["engine"]["node_type"]).upper()
+        cfg["engine"]["year_days"] = e.getfloat("year_days", cfg["engine"]["year_days"])
+
+    if "query" in section_lookup:
+        q = parser[section_lookup["query"]]
+        cfg["query"]["topic"] = q.get("topic", cfg["query"]["topic"]).lower()
+        if "window_start" in q:
+            cfg["query"]["window_start"] = datetime.strptime(q["window_start"], "%Y-%m-%d")
+        if "window_end" in q:
+            cfg["query"]["window_end"] = datetime.strptime(q["window_end"], "%Y-%m-%d")
+        cfg["query"]["dasha_depth"] = q.getint("dasha_depth", cfg["query"]["dasha_depth"])
+        cfg["query"]["top_n_dates"] = q.getint("top_n_dates", cfg["query"]["top_n_dates"])
+        cfg["query"]["enable_transit_match"] = q.getboolean("enable_transit_match", cfg["query"]["enable_transit_match"])
+        cfg["query"]["filter_favorable_only"] = q.getboolean("filter_favorable_only", cfg["query"]["filter_favorable_only"])
+
+    if "outlook" in section_lookup:
+        o = parser[section_lookup["outlook"]]
+        cfg["outlook"]["outlook_years"] = max(1, o.getint("outlook_years", cfg["outlook"]["outlook_years"]))
+        cfg["outlook"]["outlook_start"] = o.get("outlook_start", cfg["outlook"]["outlook_start"]).strip()
+        cfg["outlook"]["outlook_dasha_depth"] = max(2, min(4, o.getint("outlook_dasha_depth", cfg["outlook"]["outlook_dasha_depth"])))
+        cfg["outlook"]["outlook_topics"] = o.get("outlook_topics", cfg["outlook"]["outlook_topics"]).strip().lower()
+        if "yearly_summary_years" in o and o.get("yearly_summary_years", "").strip():
+            cfg["outlook"]["yearly_summary_years"] = max(1, o.getint("yearly_summary_years"))
+        else:
+            cfg["outlook"]["yearly_summary_years"] = cfg["outlook"]["outlook_years"]
+
+        cfg["outlook"]["yearly_summary_start"] = o.get("yearly_summary_start", "").strip()
+
+    return cfg
+
+
+=== FILE: kp_astro/console_printer.py ===
+"""
+kp_astro/console_printer.py
+Formats and prints the complete KP Astrology report to the terminal.
+"""
+
+from .topic_addons import (
+    print_education_profile_console,
+    print_job_profile_console,
+    print_marriage_partner_console,
+)
+
+
+def print_console_report(data: dict) -> None:
+    m = data["meta"]
+    print(f"=== KP REPORT: {m['name']} (Active Profile: {m['active_profile']}) | Topic: {m['topic']} ===")
+    print(f"Birth: {m['birth_datetime']} | Lat: {m['lat']}, Lon: {m['lon']}")
+    print(f"Engine: Ayanamsa={m['ayanamsa']}, Node={m['node_type']}, YearDays={m['year_days']}\n")
+
+    print(f"=== 1. CUSP SUB-LORD (KP YES/NO CHECK | Negative Houses: {tuple(m['neg_houses'])}) ===")
+    for c in data["cusp_checks"]:
+        warn_str = " [WARN: 12th/Neg Strong in Sub-Lord]" if c["warn"] else ""
+        print(
+            f"Cusp {c['cusp']:2d} ({c['sign']:9s}) | Sub-Lord: {c['sub_lord']:8s} "
+            f"-> Signifies: {c['signifies']} | {c['verdict']}{warn_str}"
+        )
+
+    print_marriage_partner_console(data)
+    print_job_profile_console(data)
+    print_education_profile_console(data)
+
+    print(f"\n=== 2. KP LEVELS A-D BREAKDOWN BY HOUSE {tuple(m['target_houses'])} ===")
+    for h_str, lvls in data["house_levels"].items():
+        print(f"House {int(h_str):2d}: {lvls}")
+
+    cs = data["combined_summary"]
+    print(f"\n=== 3. COMBINED MASTER SUMMARY (HOUSES {tuple(m['target_houses'])}) ===")
+    print(f"Level A (Strongest - Star of Occupant) : {cs['A']}")
+    print(f"Level B (Strong    - Occupant)         : {cs['B']}")
+    print(f"Level C (Moderate  - Star of Owner)    : {cs['C']}")
+    print(f"Level D (Mild      - House Owner)      : {cs['D']}")
+    print(f"Negative Houses {tuple(m['neg_houses'])} Strong (A/B)   : {cs['neg_strong_ab']}")
+
+    print(f"\n=== 4. {m['depth_name']} TIMELINE ({m['window_start']} to {m['window_end']}) ===")
+    for item in data["timeline"]:
+        chain_str = " - ".join(f"{p:8s}" for p in item["chain"])
+        neg_tag = f" [WARN: {','.join(item['warn_lords'])} in Neg A/B]" if item["warn_lords"] else ""
+        print(f"{chain_str} : {item['start']} to {item['end']}  [{item['tag']}]{neg_tag}")
+    if not data["timeline"]:
+        print("No Dasha periods matched filter_favorable_only = true in this window.")
+
+    print(f"\n=== 5. TOP GROUPED PEAK WINDOWS FOR '{m['topic']}' ===")
+    for rank, win in enumerate(data["peak_windows"], start=1):
+        print(
+            f"#{rank:2d} | {win['window']:20s} ({win['days_count']}d) | "
+            f"Peak: {win['peak_score']:5.1f} pts ({win['peak_strength_pct']:3d}%) | {win['reasons']}"
+        )
+
+    print(f"\n=== 6. TOP {len(data['exact_dates'])} EXACT TRIGGER DATES FOR '{m['topic']}' ===")
+    for rank, item in enumerate(data["exact_dates"], start=1):
+        print(
+            f"#{rank:2d} | {item['date']} ({item['weekday']}) | "
+            f"Score: {item['score']:5.1f} pts ({item['strength_pct']:3d}%) | {item['reasons']}"
+        )
+
+    myo = data.get("multi_year_outlook")
+    if myo:
+        print(f"\n=== 7. {myo['years']}-YEAR MULTI-TOPIC OUTLOOK ({myo['start_date']} to {myo['end_date']}) ===")
+        for t in myo["topics"]:
+            print(f"\n[{t['topic_label'].upper()}] -> {t['verdict']} (Score: {t['outlook_score']}/100 | Fav: {t['favorable_pct']}% | Caution: {t['caution_pct']}%)")
+            for pos in t["positives"]:
+                print(f"  + POSITIVE: {pos}")
+            for neg in t["negatives"]:
+                print(f"  - NEGATIVE: {neg}")
+            bv = t.get("body_vulnerabilities")
+            if bv and bv.get("watchlist"):
+                print("  * BODY-PART SENSITIVITY (CAUTION WATCHLIST):")
+                for w in bv["watchlist"]:
+                    print(f"    - {w['span']}: {w['body_parts']}")
+
+
+=== FILE: kp_astro/constants.py ===
+"""
+kp_astro/constants.py
+Universal KP Astrology constants, default configuration, built-in profiles,
+topic presets, anatomical mappings, and marriage partner industry tables.
+"""
+
+from datetime import datetime
+import swisseph as swe
+
+# =====================================================================
+# 1. DEFAULT CONFIGURATION & MULTI-PROFILE PRESETS
+# =====================================================================
+DEFAULT_CONFIG = {
+    "birth": {
+        "name": "Sample Chart",
+        "datetime": datetime(1963, 10, 30, 22, 5, 0),
+        "tz_offset_hours": 5.5,
+        "lat": 11.2195,
+        "lon": 78.1678,
+    },
+    "engine": {
+        "ayanamsa": "LAHIRI",
+        "node_type": "MEAN",
+        "year_days": 365.2425,
+    },
+    "query": {
+        "topic": "debt_recovery",
+        "topic_presets": {
+            "debt_recovery":  {"cusps": (6, 11), "houses": (2, 6, 11),     "neg_houses": (5, 8, 12)},
+            "finance":        {"cusps": (2, 11), "houses": (2, 6, 10, 11), "neg_houses": (6, 8, 12)},
+            "job":            {"cusps": (6, 10), "houses": (2, 6, 10, 11), "neg_houses": (5, 8)},
+            "marriage":       {"cusps": (7,),    "houses": (2, 7, 11),     "neg_houses": (1, 6, 10)},
+            "relocation":     {"cusps": (3, 4),  "houses": (3, 4, 11),     "neg_houses": (2, 8, 12)},
+            "foreign_travel": {"cusps": (9, 12), "houses": (3, 9, 12),     "neg_houses": (2, 4, 11)},
+            "property":       {"cusps": (4,),    "houses": (4, 11, 12),    "neg_houses": (3, 5, 8)},
+            "education":      {"cusps": (4, 9),  "houses": (4, 5, 9, 11),  "neg_houses": (3, 6, 8)},
+            "health":         {"cusps": (1, 6),  "houses": (1, 5, 11),     "neg_houses": (6, 8, 12)},
+        },
+        "window_start": datetime(2027, 1, 1),
+        "window_end": datetime(2030, 7, 31),
+        "dasha_depth": 4,
+        "top_n_dates": 10,
+        "enable_transit_match": True,
+        "filter_favorable_only": True,
+    },
+    "outlook": {
+        "outlook_years": 3,
+        "outlook_start": "today",
+        "outlook_dasha_depth": 3,
+        "outlook_topics": "all",
+        "yearly_summary_years": 5,
+        "yearly_summary_start": "",
+    },
+}
+
+# Built-in fallback dictionary if profile sections are not yet in kp_config.properties
+BUILT_IN_PROFILES = {
+    "mitra": {
+        "name": "Mitra",
+        "datetime": datetime(1998, 5, 15, 10, 30, 0),
+        "tz_offset_hours": 5.5,
+        "lat": 13.0827,
+        "lon": 80.2707,
+    },
+    "pavii": {
+        "name": "Pavii",
+        "datetime": datetime(1996, 8, 22, 14, 15, 0),
+        "tz_offset_hours": 5.5,
+        "lat": 13.0827,
+        "lon": 80.2707,
+    },
+    "dhanya": {
+        "name": "Dhanya",
+        "datetime": datetime(2001, 2, 10, 8, 45, 0),
+        "tz_offset_hours": 5.5,
+        "lat": 13.0827,
+        "lon": 80.2707,
+    },
+    "jag": {
+        "name": "Jag",
+        "datetime": datetime(1963, 10, 30, 22, 5, 0),
+        "tz_offset_hours": 5.5,
+        "lat": 11.2195,
+        "lon": 78.1678,
+    },
+}
+
+# =====================================================================
+# 2. UNIVERSAL ASTROLOGICAL CONSTANTS
+# =====================================================================
+AYANAMSA_MAP = {
+    "KP": swe.SIDM_KRISHNAMURTI,
+    "LAHIRI": swe.SIDM_LAHIRI,
+}
+
+NODE_MAP = {
+    "MEAN": swe.MEAN_NODE,
+    "TRUE": swe.TRUE_NODE,
+}
+
+SIGN_NAMES = [
+    "Mesham", "Rishabam", "Mithunam", "Kadakam", "Simham", "Kanni",
+    "Thulam", "Vrichikam", "Dhanusu", "Makaram", "Kumbham", "Meenam"
+]
+
+SIGN_LORDS = [
+    "Sevvai", "Sukran", "Budhan", "Chandra", "Sooriyan", "Budhan",
+    "Sukran", "Sevvai", "Guru", "Shani", "Shani", "Guru"
+]
+
+PLANET_CYCLE = [
+    "Ketu", "Sukran", "Sooriyan", "Chandra", "Sevvai",
+    "Rahu", "Guru", "Shani", "Budhan"
+]
+
+DASHA_YEARS = {
+    "Ketu": 7, "Sukran": 20, "Sooriyan": 6, "Chandra": 10, "Sevvai": 7,
+    "Rahu": 18, "Guru": 16, "Shani": 19, "Budhan": 17
+}
+
+NAKSHATRA_NAMES = [
+    "Ashwini", "Bharani", "Karthigai", "Rohini", "Mrigashira", "Thiruvathirai",
+    "Punarpoosam", "Poosam", "Ayilyam", "Magam", "Pooram", "Uthiram",
+    "Hastham", "Chithirai", "Swathi", "Visakam", "Anusham", "Kettai",
+    "Moolam", "Pooradam", "Uthiradam", "Thiruvonam", "Avittam", "Sathayam",
+    "Poorattadhi", "Uthirattadhi", "Revathi"
+]
+
+NAK_SPAN = 40.0 / 3.0  # 13° 20' in decimal degrees
+
+LEVEL_WEIGHTS = {
+    "A": 6.0,
+    "B": 4.5,
+    "C": 1.5,
+    "D": 1.0,
+}
+
+DEPTH_NAMES = {
+    1: "MAHA DASHA",
+    2: "BHUKTI",
+    3: "ANTARDASHA",
+    4: "SOOKSHMA",
+    5: "PRANA",
+}
+
+TOPIC_LABELS = {
+    "debt_recovery": "Debt Recovery",
+    "finance": "Finance & Wealth",
+    "job": "Job & Career",
+    "marriage": "Marriage & Relationships",
+    "relocation": "Domestic Relocation",
+    "foreign_travel": "Foreign Travel & Overseas",
+    "property": "Property & Assets",
+    "education": "Education & Learning",
+    "health": "Health & Vitality",
+}
+
+# Classical KP Medical Astrology Anatomical Mappings
+HOUSE_BODY_PARTS = {
+    1: "Head & Brain",
+    2: "Right Eye, Throat & Teeth",
+    3: "Right Ear, Neck & Shoulders",
+    4: "Chest, Lungs & Heart",
+    5: "Upper Abdomen, Stomach & Liver",
+    6: "Intestines, Lower Abdomen & Kidneys",
+    7: "Lower Back & Pelvic Region",
+    8: "Excretory & Groin Region",
+    9: "Hips, Thighs & Sciatic Nerves",
+    10: "Knees & Joints",
+    11: "Left Ear, Calves & Ankles",
+    12: "Left Eye & Feet",
+}
+
+PLANET_BODY_PARTS = {
+    "Sooriyan": "Heart, Right Eye, Spine & Bones",
+    "Chandra": "Left Eye, Lungs, Stomach & Fluids",
+    "Sevvai": "Blood, Muscles, Head & Inflammation",
+    "Budhan": "Nerves, Skin, ENT & Airways",
+    "Guru": "Liver, Pancreas & Ears",
+    "Sukran": "Throat, Kidneys & Eyes",
+    "Shani": "Bones, Teeth, Knees & Joints",
+    "Rahu": "Nerves, Breathing & Allergies",
+    "Ketu": "Spine, Nerves & Feet",
+}
+
+# Marriage Partner Origin & Career Mappings
+SIGN_ELEMENT_DIRECTION = {
+    "Mesham":    ("Fire",  "East"),
+    "Simham":    ("Fire",  "East"),
+    "Dhanusu":   ("Fire",  "East"),
+    "Rishabam":  ("Earth", "South"),
+    "Kanni":     ("Earth", "South"),
+    "Makaram":   ("Earth", "South"),
+    "Mithunam":  ("Air",   "West"),
+    "Thulam":    ("Air",   "West"),
+    "Kumbham":   ("Air",   "West"),
+    "Kadakam":   ("Water", "North"),
+    "Vrichikam": ("Water", "North"),
+    "Meenam":    ("Water", "North"),
+}
+
+PLANET_INDUSTRIES = {
+    "Sooriyan": "Government/Public Sector, Executive Leadership, Administration, Healthcare",
+    "Chandra":  "Hospitality, HR/People Operations, Public Relations, FMCG, Retail",
+    "Sevvai":   "Engineering, Defense/Security, Real Estate Construction, Manufacturing, Surgery",
+    "Budhan":   "IT/Software, Data Analytics, Media, Communications, Finance/Accounting, Trading",
+    "Guru":     "Banking/Wealth Management, Education/Academia, Legal, Consulting, Advisory",
+    "Sukran":   "Design/Architecture, Luxury/Lifestyle Retail, Real Estate, Media/Arts, Hospitality",
+    "Shani":    "Infrastructure, Heavy Industry, Supply Chain/Logistics, Law, Operations",
+    "Rahu":     "Multinational Tech/AI, Foreign Trade, Aviation, Research, Unconventional Startups",
+    "Ketu":     "Specialized Research, Medicine/Pharma, Spiritual/Wellness, Niche Consulting",
+}
+
+
+=== FILE: kp_astro/dasha_timing.py ===
+"""
+kp_astro/dasha_timing.py
+Recursive Vimshottari Dasha period generator and exact transit event date scorer.
+"""
+
+from datetime import datetime, timedelta
+import swisseph as swe
+
+from kp_astro.constants import (
+    DASHA_YEARS,
+    NAK_SPAN,
+    PLANET_CYCLE,
+)
+from kp_astro.chart_math import get_kp_lords
+
+
+def generate_dasha_periods(
+    birth_dt_local: datetime,
+    moon_deg: float,
+    year_days: float,
+    window_start: datetime,
+    window_end: datetime,
+    max_depth: int = 4,
+) -> list:
+    nak_idx = int(moon_deg / NAK_SPAN)
+    start_lord = PLANET_CYCLE[nak_idx % 9]
+    elapsed_fraction = (moon_deg - (nak_idx * NAK_SPAN)) / NAK_SPAN
+    balance_years = DASHA_YEARS[start_lord] * (1.0 - elapsed_fraction)
+
+    md_start = birth_dt_local - timedelta(days=(DASHA_YEARS[start_lord] - balance_years) * year_days)
+    start_idx = PLANET_CYCLE.index(start_lord)
+
+    results = []
+
+    def expand_level(chain: list, p_start: datetime, p_years: float, depth: int):
+        p_end = p_start + timedelta(days=p_years * year_days)
+        if p_end < window_start or p_start > window_end:
+            return
+        if depth == max_depth:
+            results.append((chain, p_start, p_end))
+            return
+
+        parent_lord = chain[-1]
+        parent_idx = PLANET_CYCLE.index(parent_lord)
+        curr_start = p_start
+        for i in range(9):
+            sub_lord = PLANET_CYCLE[(parent_idx + i) % 9]
+            sub_years = (p_years * DASHA_YEARS[sub_lord]) / 120.0
+            expand_level(chain + [sub_lord], curr_start, sub_years, depth + 1)
+            curr_start = curr_start + timedelta(days=sub_years * year_days)
+
+    curr_md_start = md_start
+    for i in range(9):
+        md_lord = PLANET_CYCLE[(start_idx + i) % 9]
+        md_years = float(DASHA_YEARS[md_lord])
+        expand_level([md_lord], curr_md_start, md_years, 1)
+        curr_md_start = curr_md_start + timedelta(days=md_years * year_days)
+
+    return results
+
+
+def find_exact_event_dates(
+    periods: list,
+    w_start: datetime,
+    w_end: datetime,
+    tz_offset_hours: float,
+    ayanamsa_code: int,
+    primary_planets: set,
+    all_favorable_planets: set,
+    planet_scores: dict,
+    neg_alerts: dict,
+    is_cd_fallback: bool = False,
+    dasha_depth: int = 4,
+    enable_transit: bool = True,
+) -> tuple:
+    swe.set_sid_mode(ayanamsa_code, 0, 0)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    strong_neg_planets = neg_alerts["strong_ab"]
+    neg_details = neg_alerts["details"]
+
+    max_planet_pts = max(planet_scores.values()) if planet_scores else 10.0
+    active_levels_count = max(1, dasha_depth - 1)
+    primary_bonus = 1.5 if is_cd_fallback else 3.0
+    max_dasha_pts = active_levels_count * (max_planet_pts + primary_bonus) + 2.5
+    max_transit_pts = (6.0 + (4.5 if is_cd_fallback else 9.0) + 0.8 * max_planet_pts + 5.0) if enable_transit else 0.0
+    theoretical_max = max(1.0, max_dasha_pts + max_transit_pts)
+
+    scored_days = []
+    curr_day = datetime(w_start.year, w_start.month, w_start.day, 12, 0, 0)
+    end_day = datetime(w_end.year, w_end.month, w_end.day, 12, 0, 0)
+
+    while curr_day <= end_day:
+        active_chain = None
+        is_transition_day = False
+        for chain, p_s, p_e in periods:
+            if p_s <= curr_day <= p_e:
+                active_chain = chain
+                if abs((curr_day.date() - p_s.date()).days) <= 1:
+                    is_transition_day = True
+                break
+
+        if not active_chain:
+            curr_day += timedelta(days=1)
+            continue
+
+        lower_lords = active_chain[1:] if len(active_chain) > 1 else active_chain
+        if not all(lord in all_favorable_planets for lord in lower_lords):
+            curr_day += timedelta(days=1)
+            continue
+
+        primary_hits = sum(1 for lord in lower_lords if lord in primary_planets)
+        if primary_hits == 0:
+            curr_day += timedelta(days=1)
+            continue
+
+        dasha_score = sum(planet_scores.get(lord, 0.0) for lord in lower_lords) + (primary_hits * primary_bonus)
+        reasons = [f"Dasha({'-'.join(active_chain)})"]
+        if is_cd_fallback:
+            reasons.append("C/D-Fallback")
+
+        neg_hits = [
+            f"{lord}:{','.join(neg_details[lord])}"
+            for lord in dict.fromkeys(lower_lords)
+            if lord in strong_neg_planets
+        ]
+        warn_flag = ""
+        if neg_hits:
+            dasha_score -= 1.5 * len(neg_hits)
+            warn_flag = f"[WARN: {', '.join(neg_hits)}]"
+            reasons.append(warn_flag)
+
+        if is_transition_day:
+            dasha_score += 2.5
+            reasons.append("Period-Start Trigger")
+
+        transit_score = 0.0
+        if enable_transit:
+            utc_dt = curr_day - timedelta(hours=tz_offset_hours)
+            ut_hour = utc_dt.hour + utc_dt.minute / 60.0 + utc_dt.second / 3600.0
+            jd_ut = swe.julday(utc_dt.year, utc_dt.month, utc_dt.day, ut_hour)
+
+            moon_pos, _ = swe.calc_ut(jd_ut, swe.MOON, flags)
+            m_lords = get_kp_lords(moon_pos[0] % 360.0)
+            m_star = m_lords["star_lord"]
+            m_sub = m_lords["sub_lord"]
+
+            m_star_fav = m_star in all_favorable_planets
+            m_sub_fav = m_sub in all_favorable_planets
+
+            if not (m_star_fav and m_sub_fav and (m_star in primary_planets or m_sub in primary_planets)):
+                curr_day += timedelta(days=1)
+                continue
+
+            star_bonus = (2.0 if is_cd_fallback else 4.0) if m_star in primary_planets else 0.0
+            sub_bonus = (2.5 if is_cd_fallback else 5.0) if m_sub in primary_planets else 0.0
+            transit_score += 6.0 + star_bonus + sub_bonus + 0.4 * (
+                planet_scores.get(m_star, 0.0) + planet_scores.get(m_sub, 0.0)
+            )
+            reasons.append(f"Moon({m_lords['nakshatra']}: Star={m_star}, Sub={m_sub})")
+
+            for t_name, t_id in (("Sun", swe.SUN), ("Mercury", swe.MERCURY)):
+                t_pos, _ = swe.calc_ut(jd_ut, t_id, flags)
+                t_lords = get_kp_lords(t_pos[0] % 360.0)
+                if t_lords["star_lord"] in primary_planets or t_lords["sub_lord"] in primary_planets:
+                    if t_lords["star_lord"] in all_favorable_planets and t_lords["sub_lord"] in all_favorable_planets:
+                        transit_score += 2.5
+                        reasons.append(f"{t_name}(Star={t_lords['star_lord']}, Sub={t_lords['sub_lord']})")
+
+        raw_score = max(0.0, round(dasha_score + transit_score, 1))
+        rel_strength_pct = min(100, round((raw_score / theoretical_max) * 100))
+
+        scored_days.append({
+            "dt": curr_day,
+            "date": curr_day.strftime("%Y-%m-%d"),
+            "weekday": curr_day.strftime("%a"),
+            "score": raw_score,
+            "strength_pct": rel_strength_pct,
+            "warn_flag": warn_flag,
+            "chain": " - ".join(active_chain),
+            "reasons": " | ".join(reasons),
+        })
+
+        curr_day += timedelta(days=1)
+
+    chrono_days = sorted(scored_days, key=lambda x: x["dt"])
+    grouped_windows = []
+    if chrono_days:
+        cluster = [chrono_days[0]]
+        for item in chrono_days[1:]:
+            if (item["dt"].date() - cluster[-1]["dt"].date()).days <= 1:
+                cluster.append(item)
+            else:
+                grouped_windows.append(cluster)
+                cluster = [item]
+        grouped_windows.append(cluster)
+
+    formatted_windows = []
+    for cluster in grouped_windows:
+        s_dt = cluster[0]["dt"]
+        e_dt = cluster[-1]["dt"]
+        if s_dt.date() == e_dt.date():
+            span_label = s_dt.strftime("%b %d, %Y")
+        elif s_dt.month == e_dt.month:
+            span_label = f"{s_dt.strftime('%b %d')} - {e_dt.strftime('%d, %Y')}"
+        else:
+            span_label = f"{s_dt.strftime('%b %d')} - {e_dt.strftime('%b %d, %Y')}"
+
+        peak_day = max(cluster, key=lambda x: x["score"])
+        formatted_windows.append({
+            "window": span_label,
+            "days_count": len(cluster),
+            "peak_score": peak_day["score"],
+            "peak_strength_pct": peak_day["strength_pct"],
+            "peak_date": peak_day["date"],
+            "chain": peak_day["chain"],
+            "warn_flag": peak_day["warn_flag"],
+            "reasons": peak_day["reasons"],
+        })
+
+    formatted_windows.sort(key=lambda x: (-x["peak_score"], x["peak_date"]))
+    ranked_days = sorted(scored_days, key=lambda x: (-x["score"], x["date"]))
+    return formatted_windows, ranked_days
+
+
+=== FILE: kp_astro/dashboard_builder.py ===
+"""
+kp_astro/dashboard_builder.py
+Assembles the full KP report dictionary and compiles modular HTML/CSS templates
+into a single standalone dashboard HTML file (kp_report_out.html).
+"""
+
+import json
+import re
+from html import escape
+import webbrowser
+from pathlib import Path
+
+from kp_astro.constants import (
+    AYANAMSA_MAP,
+    DEPTH_NAMES,
+)
+from kp_astro.chart_math import (
+    analyze_kp_significators,
+    build_combined_summary,
+    compute_kp_chart,
+    evaluate_cusps_for_preset,
+    get_negative_planet_alerts,
+)
+from kp_astro.dasha_timing import (
+    find_exact_event_dates,
+    generate_dasha_periods,
+)
+from kp_astro.outlook_builder import (
+    build_multi_year_outlook,
+    build_yearly_summary,
+)
+from kp_astro.topic_addons import (
+    analyze_education_profile,
+    analyze_job_profile,
+    analyze_marriage_partner_profile,
+)
+
+
+def get_kp_report_data(cfg: dict) -> dict:
+    """Runs the KP analysis and returns a clean JSON-serializable report dictionary."""
+    birth_cfg = cfg["birth"]
+    engine_cfg = cfg["engine"]
+    query_cfg = cfg["query"]
+    outlook_cfg = cfg["outlook"]
+
+    topic_key = query_cfg["topic"]
+    if topic_key not in query_cfg["topic_presets"]:
+        raise ValueError(f"Unknown topic '{topic_key}'. Available: {list(query_cfg['topic_presets'].keys())}")
+
+    preset = query_cfg["topic_presets"][topic_key]
+    target_houses = preset["houses"]
+    neg_houses = preset.get("neg_houses", (8, 12))
+
+    planets, cusps = compute_kp_chart(birth_cfg, engine_cfg)
+    planet_info, levels, planet_houses, cusp_eval = analyze_kp_significators(planets, cusps)
+    combined, planet_scores = build_combined_summary(levels, target_houses)
+    neg_alerts = get_negative_planet_alerts(levels, neg_houses)
+
+    ab_planets = set(combined["A"] + combined["B"])
+    cd_planets = set(combined["C"] + combined["D"])
+    all_favorable_planets = ab_planets | cd_planets
+    is_cd_fallback = len(ab_planets) == 0
+    effective_primary_planets = cd_planets if is_cd_fallback else ab_planets
+
+    cusp_checks = evaluate_cusps_for_preset(cusp_eval, preset, neg_alerts)
+
+    w_start = query_cfg["window_start"]
+    w_end = query_cfg["window_end"]
+    depth = max(1, min(5, query_cfg["dasha_depth"]))
+    enable_transit = query_cfg["enable_transit_match"]
+    filter_fav = query_cfg["filter_favorable_only"]
+    top_n = query_cfg["top_n_dates"]
+
+    periods = generate_dasha_periods(
+        birth_cfg["datetime"],
+        planets["Chandra"],
+        engine_cfg["year_days"],
+        w_start,
+        w_end,
+        max_depth=depth,
+    )
+
+    fmt = "%Y-%m-%d %H:%M" if depth == 5 else "%Y-%m-%d"
+    timeline = []
+    for chain, p_s, p_e in periods:
+        active_lords = chain[1:] if len(chain) > 1 else chain
+        is_aligned = all(lord in all_favorable_planets for lord in active_lords)
+        has_primary = any(lord in effective_primary_planets for lord in active_lords)
+        if filter_fav and not (is_aligned and has_primary):
+            continue
+
+        neg_lords = [p for p in dict.fromkeys(active_lords) if p in neg_alerts["strong_ab"]]
+        timeline.append({
+            "chain": chain,
+            "chain_label": " - ".join(chain),
+            "start": p_s.strftime(fmt),
+            "end": p_e.strftime(fmt),
+            "days": max(1, (p_e.date() - p_s.date()).days),
+            "tag": "FALLBACK C/D" if is_cd_fallback else "PRIMARY A/B",
+            "warn_lords": neg_lords,
+        })
+
+    ayanamsa_code = AYANAMSA_MAP[engine_cfg["ayanamsa"]]
+    grouped_windows, ranked_days = find_exact_event_dates(
+        periods=periods,
+        w_start=w_start,
+        w_end=w_end,
+        tz_offset_hours=birth_cfg["tz_offset_hours"],
+        ayanamsa_code=ayanamsa_code,
+        primary_planets=effective_primary_planets,
+        all_favorable_planets=all_favorable_planets,
+        planet_scores=planet_scores,
+        neg_alerts=neg_alerts,
+        is_cd_fallback=is_cd_fallback,
+        dasha_depth=depth,
+        enable_transit=enable_transit,
+    )
+
+    clean_ranked_days = [
+        {k: v for k, v in d.items() if k != "dt"} for d in ranked_days[:top_n]
+    ]
+
+    multi_year_outlook = build_multi_year_outlook(
+        birth_cfg=birth_cfg,
+        engine_cfg=engine_cfg,
+        query_cfg=query_cfg,
+        outlook_cfg=outlook_cfg,
+        planets=planets,
+        levels=levels,
+        planet_houses=planet_houses,
+        cusp_eval=cusp_eval,
+    )
+
+    # Extract Health Caution Watchlist from multi-year outlook and group by year
+    body_watchlist_yearly = None
+    if multi_year_outlook and multi_year_outlook.get("topics"):
+        for t in multi_year_outlook["topics"]:
+            if t.get("topic_key") == "health":
+                bv = t.get("body_vulnerabilities") or {}
+                wl = bv.get("watchlist") or []
+                if wl:
+                    from kp_astro.topic_addons import group_body_watchlist_by_year
+                    body_watchlist_yearly = group_body_watchlist_by_year(wl)
+                break
+
+    yearly_summary = build_yearly_summary(
+        birth_cfg=birth_cfg,
+        engine_cfg=engine_cfg,
+        query_cfg=query_cfg,
+        outlook_cfg=outlook_cfg,
+        planets=planets,
+        planet_houses=planet_houses,
+        cusp_eval=cusp_eval,
+        peak_dates=clean_ranked_days,
+    )
+
+    partner_profile = None
+    job_profile = None
+    education_profile = None
+    if topic_key == "marriage":
+        partner_profile = analyze_marriage_partner_profile(
+            planets=planets,
+            cusps=cusps,
+            p_info=planet_info,
+            p_houses=planet_houses,
+            cusp_eval=cusp_eval,
+        )
+    elif topic_key == "job":
+        job_profile = analyze_job_profile(
+            planets=planets,
+            cusps=cusps,
+            p_info=planet_info,
+            p_houses=planet_houses,
+            cusp_eval=cusp_eval,
+            neg_alerts=neg_alerts,
+        )
+    elif topic_key == "education":
+        education_profile = analyze_education_profile(
+            planets=planets,
+            cusps=cusps,
+            p_info=planet_info,
+            p_houses=planet_houses,
+            cusp_eval=cusp_eval,
+        )
+
+    return {
+        "meta": {
+            "active_profile": birth_cfg.get("active_profile", birth_cfg["name"]),
+            "name": birth_cfg["name"],
+            "topic": topic_key.upper(),
+            "birth_datetime": birth_cfg["datetime"].strftime("%Y-%m-%d %H:%M:%S"),
+            "lat": birth_cfg["lat"],
+            "lon": birth_cfg["lon"],
+            "ayanamsa": engine_cfg["ayanamsa"],
+            "node_type": engine_cfg["node_type"],
+            "year_days": engine_cfg["year_days"],
+            "window_start": w_start.strftime("%Y-%m-%d"),
+            "window_end": w_end.strftime("%Y-%m-%d"),
+            "depth_name": DEPTH_NAMES[depth],
+            "target_houses": list(target_houses),
+            "neg_houses": list(neg_houses),
+            "is_cd_fallback": is_cd_fallback,
+        },
+        "cusp_checks": cusp_checks,
+        "house_levels": {str(h): levels[h] for h in target_houses},
+        "combined_summary": {
+            "A": combined["A"],
+            "B": combined["B"],
+            "C": combined["C"],
+            "D": combined["D"],
+            "neg_strong_ab": sorted(neg_alerts["strong_ab"]),
+            "planet_scores": {p: round(s, 1) for p, s in planet_scores.items() if s > 0},
+        },
+        "timeline": timeline,
+        "peak_windows": grouped_windows[:top_n],
+        "exact_dates": clean_ranked_days,
+        "multi_year_outlook": multi_year_outlook,
+        "yearly_summary": yearly_summary,
+        "partner_profile": partner_profile,
+        "job_profile": job_profile,
+        "education_profile": education_profile,
+        "body_watchlist_yearly": body_watchlist_yearly,
+    }
+
+
+def _render_partner_partial(partials_dir: Path, report_data: dict) -> str:
+    pp = report_data.get("partner_profile")
+    if not pp:
+        return ""
+
+    p_file = partials_dir / "partner_profile.html"
+    if not p_file.exists():
+        return ""
+
+    tpl = p_file.read_text(encoding="utf-8")
+    replacements = {
+        "{{CUSP7_SIGN}}": escape(str(pp.get("cusp7_sign", ""))),
+        "{{CUSP7_DEG}}": escape(str(pp.get("cusp7_deg", ""))),
+        "{{STAR_LORD}}": escape(str(pp.get("star_lord", ""))),
+        "{{SUB_LORD}}": escape(str(pp.get("sub_lord", ""))),
+        "{{ORIGIN_SCOPE}}": escape(str(pp.get("origin_scope", ""))),
+        "{{ORIGIN_DETAIL}}": escape(str(pp.get("origin_detail", ""))),
+        "{{DIRECTION}}": escape(str(pp.get("direction", ""))),
+        "{{MEETING_CHANNEL}}": escape(str(pp.get("meeting_channel", ""))),
+        "{{SIGNIFIES_HOUSES}}": escape(", ".join(str(h) for h in pp.get("signifies_houses", []))),
+        "{{WORK_MODE}}": escape(str(pp.get("work_mode", ""))),
+        "{{CAREER_RATIONALE}}": escape(str(pp.get("career_rationale", ""))),
+        "{{PRIMARY_INDUSTRY}}": escape(str(pp.get("primary_industry", "")).split(": ", 1)[-1]),
+        "{{SECONDARY_INDUSTRY}}": escape(str(pp.get("secondary_industry", "")).split(": ", 1)[-1]),
+    }
+    for k, v in replacements.items():
+        tpl = tpl.replace(k, v)
+    return tpl
+
+def _render_job_partial(partials_dir: Path, report_data: dict) -> str:
+    jp = report_data.get("job_profile")
+    if not jp:
+        return ""
+
+    j_file = partials_dir / "job_profile.html"
+    if not j_file.exists():
+        return ""
+
+    tpl = j_file.read_text(encoding="utf-8")
+    replacements = {
+        "{{CUSP10_SIGN}}": escape(str(jp.get("cusp10_sign", ""))),
+        "{{CUSP10_SUB_LORD}}": escape(str(jp.get("sub_lord", ""))),
+        "{{CUSP6_SUB_LORD}}": escape(str(jp.get("cusp6_sub_lord", ""))),
+        "{{JOB_TYPE}}": escape(str(jp.get("job_type", ""))),
+        "{{JOB_SECONDARY_TYPE}}": escape(str(jp.get("secondary_type", ""))),
+        "{{JOB_ROLE}}": escape(str(jp.get("role", ""))),
+        "{{JOB_LOCATION_SCOPE}}": escape(str(jp.get("location_scope", ""))),
+        "{{JOB_LOCATION_DETAIL}}": escape(str(jp.get("location_detail", ""))),
+        "{{JOB_DIRECTION}}": escape(str(jp.get("direction", ""))),
+        "{{JOB_SALARY_TIER}}": escape(str(jp.get("salary_tier", ""))),
+        "{{JOB_SALARY_RANGE}}": escape(str(jp.get("salary_range", ""))),
+        "{{JOB_HOUSES}}": escape(", ".join(str(h) for h in jp.get("signifies_houses", []))),
+    }
+    for k, v in replacements.items():
+        tpl = tpl.replace(k, v)
+    return tpl
+
+
+def _render_education_partial(partials_dir: Path, report_data: dict) -> str:
+    ep = report_data.get("education_profile")
+    if not ep:
+        return ""
+
+    e_file = partials_dir / "education_profile.html"
+    if not e_file.exists():
+        return ""
+
+    tpl = e_file.read_text(encoding="utf-8")
+    replacements = {
+        "{{CUSP9_SIGN}}": escape(str(ep.get("cusp9_sign", ""))),
+        "{{CUSP9_SUB_LORD}}": escape(str(ep.get("sub_lord", ""))),
+        "{{CUSP4_SUB_LORD}}": escape(str(ep.get("cusp4_sub_lord", ""))),
+        "{{EDU_PRIMARY_DOMAIN}}": escape(str(ep.get("primary_domain", ""))),
+        "{{EDU_SECONDARY_DOMAIN}}": escape(str(ep.get("secondary_domain", ""))),
+        "{{EDU_LOCATION_SCOPE}}": escape(str(ep.get("location_scope", ""))),
+        "{{EDU_LOCATION_DETAIL}}": escape(str(ep.get("location_detail", ""))),
+        "{{EDU_DIRECTION}}": escape(str(ep.get("direction", ""))),
+        "{{EDU_HOUSES}}": escape(", ".join(str(h) for h in ep.get("signifies_houses", []))),
+    }
+    for k, v in replacements.items():
+        tpl = tpl.replace(k, v)
+    return tpl
+
+def _compile_modular_templates(templates_dir: Path, report_data: dict) -> str:
+    base_file = templates_dir / "base.html"
+    css_file = templates_dir / "theme.css"
+    partials_dir = templates_dir / "partials"
+
+    if not base_file.exists():
+        raise FileNotFoundError(f"Base template not found: {base_file}")
+
+    html = base_file.read_text(encoding="utf-8")
+    css_text = css_file.read_text(encoding="utf-8") if css_file.exists() else ""
+    html = html.replace("/*__THEME_CSS__*/", css_text)
+
+    for placeholder, filename in [
+        ("{{PARTIAL_SIDEBAR}}", "sidebar.html"),
+        ("{{PARTIAL_KPI_SUMMARY}}", "kpi_summary.html"),
+        ("{{PARTIAL_CHARTS_AND_PEAKS}}", "charts_and_peaks.html"),
+        ("{{PARTIAL_DASHA_AND_HOUSES}}", "dasha_and_houses.html"),
+        ("{{PARTIAL_OUTLOOK_AND_YEARLY}}", "outlook_and_yearly.html"),
+        ("{{PARTIAL_SCRIPTS}}", "scripts.html"),
+    ]:
+        p_path = partials_dir / filename
+        p_content = p_path.read_text(encoding="utf-8") if p_path.exists() else ""
+        html = html.replace(placeholder, p_content)
+
+    partner_html = _render_partner_partial(partials_dir, report_data)
+    job_html = _render_job_partial(partials_dir, report_data)
+    edu_html = _render_education_partial(partials_dir, report_data)
+
+    html = html.replace("{{PARTIAL_PARTNER_PROFILE}}", partner_html)
+    html = html.replace("{{PARTIAL_JOB_PROFILE}}", job_html)
+    html = html.replace("{{PARTIAL_EDUCATION_PROFILE}}", edu_html)
+
+    # Dynamically inject the active topic's sidebar nav link right below Dashboard
+    active_nav = None
+    if partner_html:
+        active_nav = ("#partner-profile-section", "Partner Profile", "nav-badge-partner", "7th")
+    elif job_html:
+        active_nav = ("#job-profile-section", "Job Profile", "nav-badge-job", "10th")
+    elif edu_html:
+        active_nav = ("#education-profile-section", "Education Profile", "nav-badge-education", "9th")
+
+    if active_nav:
+        href, label, badge_id, badge_txt = active_nav
+        ys_m = re.search(r'<a[^>]*href="#sec-yearly-summary"[^>]*>.*?</a>', html, flags=re.DOTALL)
+        dash_m = re.search(r'<a[^>]*href="#sec-dashboard"[^>]*>.*?</a>', html, flags=re.DOTALL)
+        if ys_m:
+            nav_item = (
+                ys_m.group(0)
+                .replace('href="#sec-yearly-summary"', f'href="{href}"')
+                .replace("Yearly Summary", label)
+                .replace('id="nav-badge-yearly"', f'id="{badge_id}"')
+            )
+            nav_item = re.sub(r'>\s*\d+Y\s*<', f'>{badge_txt}<', nav_item)
+            if dash_m:
+                html = html.replace(dash_m.group(0), dash_m.group(0) + "\n      " + nav_item, 1)
+            else:
+                html = html.replace(ys_m.group(0), nav_item + "\n      " + ys_m.group(0), 1)
+
+    return html
+
+
+def export_dashboard(
+    report_data: dict,
+    templates_dir: str = "templates",
+    output_path: str = "kp_report_out.html",
+    open_browser: bool = True,
+):
+    root_dir = Path(__file__).resolve().parent.parent
+    tpl_path = Path(templates_dir) if Path(templates_dir).is_absolute() else root_dir / templates_dir
+    out_file = Path(output_path) if Path(output_path).is_absolute() else root_dir / output_path
+
+    html = _compile_modular_templates(tpl_path, report_data)
+    payload = json.dumps(report_data, indent=2)
+    marker = "/*__KP_DATA__*/ null"
+    if marker not in html:
+        raise ValueError(f"Placeholder '{marker}' not found in compiled templates")
+
+    rendered = html.replace(marker, payload)
+    out_file.write_text(rendered, encoding="utf-8")
+    has_partner = 'id="partner-profile-section"' in rendered
+    has_job = 'id="job-profile-section"' in rendered
+    has_edu = 'id="education-profile-section"' in rendered
+    print(
+        f"[OK] Modular dashboard generated: {out_file} "
+        f"(partner={has_partner}, job={has_job}, education={has_edu})"
+    )
+    if open_browser:
+        webbrowser.open(out_file.resolve().as_uri())
+
+
+=== FILE: kp_astro/outlook_builder.py ===
+"""
+kp_astro/outlook_builder.py
+Multi-Year Multi-Topic Outlook Analyzer and Multi-Angle Compositional
+Year-by-Year Summary Builder (V2).
+"""
+
+from datetime import datetime, timedelta
+
+from .chart_math import (
+    build_combined_summary,
+    evaluate_cusps_for_preset,
+    get_negative_planet_alerts,
+)
+from .constants import DEPTH_NAMES, TOPIC_LABELS
+from .dasha_timing import generate_dasha_periods
+from .topic_addons import analyze_health_body_vulnerabilities
+
+# =====================================================================
+# MULTI-YEAR MULTI-TOPIC OUTLOOK ANALYZER (POSITIVES & NEGATIVES)
+# =====================================================================
+def build_multi_year_outlook(
+    birth_cfg: dict,
+    engine_cfg: dict,
+    query_cfg: dict,
+    outlook_cfg: dict,
+    planets: dict,
+    levels: dict,
+    planet_houses: dict,
+    cusp_eval: dict,
+) -> dict:
+    years = outlook_cfg["outlook_years"]
+    start_raw = outlook_cfg["outlook_start"]
+    if not start_raw or start_raw.lower() == "today":
+        o_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    else:
+        o_start = datetime.strptime(start_raw, "%Y-%m-%d")
+
+    o_end = o_start + timedelta(days=round(years * engine_cfg["year_days"]))
+    o_depth = outlook_cfg["outlook_dasha_depth"]
+
+    periods = generate_dasha_periods(
+        birth_cfg["datetime"],
+        planets["Chandra"],
+        engine_cfg["year_days"],
+        o_start,
+        o_end,
+        max_depth=o_depth,
+    )
+
+    presets = query_cfg["topic_presets"]
+    raw_topics = outlook_cfg["outlook_topics"]
+    if raw_topics == "all":
+        selected_topics = list(presets.keys())
+    else:
+        selected_topics = [t.strip() for t in raw_topics.split(",") if t.strip() in presets]
+        if not selected_topics:
+            selected_topics = list(presets.keys())
+
+    total_span_days = max(1, (o_end - o_start).days)
+    topic_cards = []
+
+    for t_key in selected_topics:
+        preset = presets[t_key]
+        target_houses = preset["houses"]
+        neg_houses = preset.get("neg_houses", (8, 12))
+
+        combined, pos_scores = build_combined_summary(levels, target_houses)
+        _, neg_scores = build_combined_summary(levels, neg_houses)
+        neg_alerts = get_negative_planet_alerts(levels, neg_houses)
+        cusp_checks = evaluate_cusps_for_preset(cusp_eval, preset, neg_alerts)
+
+        ab_pos = set(combined["A"] + combined["B"])
+        cd_pos = set(combined["C"] + combined["D"])
+        all_pos = ab_pos | cd_pos
+
+        positives = []
+        negatives = []
+
+        yes_cusps = [c for c in cusp_checks if c["status"] == "yes"]
+        delay_cusps = [c for c in cusp_checks if c["status"] == "delay"]
+        no_cusps = [c for c in cusp_checks if c["status"] == "no"]
+        neutral_cusps = [c for c in cusp_checks if c["status"] == "neutral"]
+
+        cusp_bonus = 0.0
+        for c in yes_cusps:
+            positives.append(
+                f"Cusp {c['cusp']} Sub-Lord ({c['sub_lord']}) cleanly promises houses {c['hits']} without negative interference."
+            )
+            cusp_bonus += 10.0
+        for c in delay_cusps:
+            positives.append(
+                f"Cusp {c['cusp']} Sub-Lord ({c['sub_lord']}) connects to supportive houses {c['hits']}."
+            )
+            negatives.append(
+                f"Cusp {c['cusp']} Sub-Lord ({c['sub_lord']}) also links to obstacle houses {c['neg_hits']} — expect delays or extra effort."
+            )
+            cusp_bonus += 3.0
+        for c in no_cusps:
+            negatives.append(
+                f"Cusp {c['cusp']} Sub-Lord ({c['sub_lord']}) signifies only negative houses {c['neg_hits']} — natal promise is restricted."
+            )
+            cusp_bonus -= 12.0
+        for c in neutral_cusps:
+            negatives.append(
+                f"Cusp {c['cusp']} Sub-Lord ({c['sub_lord']}) is neutral ({c['signifies']}) — results depend heavily on strong Dasha periods."
+            )
+
+        if combined["A"] or combined["B"]:
+            strong_list = list(dict.fromkeys(combined["A"] + combined["B"]))
+            positives.append(
+                f"Strong Level A/B positive significators for houses {list(target_houses)}: {', '.join(strong_list)}."
+            )
+        elif combined["C"] or combined["D"]:
+            mod_list = list(dict.fromkeys(combined["C"] + combined["D"]))
+            positives.append(
+                f"Moderate Level C/D support for houses {list(target_houses)} via {', '.join(mod_list)}."
+            )
+        else:
+            negatives.append(f"No direct natal significators found for target houses {list(target_houses)}.")
+
+        if neg_alerts["strong_ab"]:
+            neg_list = sorted(neg_alerts["strong_ab"])
+            negatives.append(
+                f"Planets strongly activating negative houses {list(neg_houses)} (Level A/B): {', '.join(neg_list)}."
+            )
+
+        fav_days = 0
+        caution_days = 0
+        weighted_pos_acc = 0.0
+        weighted_neg_acc = 0.0
+
+        best_periods = []
+        risk_periods = []
+
+        for chain, p_s, p_e in periods:
+            eff_s = max(p_s, o_start)
+            eff_e = min(p_e, o_end)
+            dur_days = max(0, (eff_e - eff_s).days)
+            if dur_days == 0:
+                continue
+
+            active_lords = chain[1:] if len(chain) > 1 else chain
+            p_val = sum(pos_scores.get(l, 0.0) for l in active_lords) / len(active_lords)
+            n_val = sum(neg_scores.get(l, 0.0) for l in active_lords) / len(active_lords)
+
+            weighted_pos_acc += p_val * dur_days
+            weighted_neg_acc += n_val * dur_days
+
+            has_pos = any(l in ab_pos for l in active_lords) or all(l in all_pos for l in active_lords)
+            has_strong_neg = any(l in neg_alerts["strong_ab"] for l in active_lords)
+
+            span_str = f"{eff_s.strftime('%b %Y')} - {eff_e.strftime('%b %Y')}"
+            chain_str = "-".join(chain)
+
+            if has_pos and p_val >= n_val:
+                fav_days += dur_days
+                best_periods.append({
+                    "chain": chain_str,
+                    "span": span_str,
+                    "days": dur_days,
+                    "net": round(p_val - n_val, 1),
+                    "warn": has_strong_neg,
+                })
+            if has_strong_neg and n_val > p_val:
+                caution_days += dur_days
+                risk_periods.append({
+                    "chain": chain_str,
+                    "span": span_str,
+                    "days": dur_days,
+                    "net": round(n_val - p_val, 1),
+                })
+
+        best_periods.sort(key=lambda x: (-x["net"], -x["days"]))
+        risk_periods.sort(key=lambda x: (-x["net"], -x["days"]))
+
+        fav_pct = min(100, round((fav_days / total_span_days) * 100))
+        caution_pct = min(100, round((caution_days / total_span_days) * 100))
+
+        if best_periods:
+            top_b = best_periods[:3]
+            b_summary = "; ".join(f"{b['chain']} ({b['span']})" for b in top_b)
+            positives.append(
+                f"Favorable Dasha coverage across {fav_pct}% of the {years}-year window. Top periods: {b_summary}."
+            )
+        else:
+            negatives.append(
+                f"No uninterrupted positive Dasha chains activate houses {list(target_houses)} during this {years}-year span."
+            )
+
+        if risk_periods:
+            top_r = risk_periods[:3]
+            r_summary = "; ".join(f"{r['chain']} ({r['span']})" for r in top_r)
+            negatives.append(
+                f"Caution periods ({caution_pct}% of span) where negative houses {list(neg_houses)} dominate: {r_summary}."
+            )
+        elif not negatives:
+            negatives.append("No major Dasha-level negative house dominations detected in this timeframe.")
+
+        body_vulnerabilities = None
+        if t_key == "health":
+            body_vulnerabilities = analyze_health_body_vulnerabilities(
+                levels=levels,
+                planet_houses=planet_houses,
+                neg_alerts=neg_alerts,
+                risk_periods=risk_periods,
+            )
+
+        avg_pos = weighted_pos_acc / total_span_days
+        avg_neg = weighted_neg_acc / total_span_days
+        raw_net = 50.0 + (avg_pos - avg_neg) * 3.5 + (fav_pct - caution_pct) * 0.25 + cusp_bonus
+        outlook_score = max(5, min(98, round(raw_net)))
+
+        if outlook_score >= 65 and not no_cusps:
+            verdict = "FAVORABLE"
+            verdict_tone = "positive"
+        elif outlook_score >= 45:
+            verdict = "MIXED / MODERATE"
+            verdict_tone = "mixed"
+        else:
+            verdict = "CHALLENGING / CAUTIOUS"
+            verdict_tone = "negative"
+
+        card_payload = {
+            "topic_key": t_key,
+            "topic_label": TOPIC_LABELS.get(t_key, t_key.replace("_", " ").title()),
+            "cusps": list(preset["cusps"]),
+            "target_houses": list(target_houses),
+            "neg_houses": list(neg_houses),
+            "verdict": verdict,
+            "verdict_tone": verdict_tone,
+            "outlook_score": outlook_score,
+            "favorable_pct": fav_pct,
+            "caution_pct": caution_pct,
+            "positives": positives,
+            "negatives": negatives,
+            "best_periods": best_periods[:3],
+            "risk_periods": risk_periods[:3],
+        }
+        if body_vulnerabilities:
+            card_payload["body_vulnerabilities"] = body_vulnerabilities
+
+        topic_cards.append(card_payload)
+
+    return {
+        "years": years,
+        "start_date": o_start.strftime("%Y-%m-%d"),
+        "end_date": o_end.strftime("%Y-%m-%d"),
+        "depth_name": DEPTH_NAMES[o_depth],
+        "topics": topic_cards,
+    }
+
+
+# =====================================================================
+# MULTI-ANGLE COMPOSITIONAL YEAR-BY-YEAR SUMMARY BUILDER (V2)
+# =====================================================================
+DOMAIN_LABELS = {
+    (10, 11): "Career Authority & Executive Growth",
+    (6, 10):  "Professional Advancement & Execution",
+    (2, 11):  "Wealth Expansion & Income Gains",
+    (2, 6):   "Cash Flow & Financial Consolidation",
+    (9, 12):  "Global Opportunities & Overseas Reach",
+    (3, 9):   "Strategic Travel & Skill Mastery",
+    (4, 11):  "Property, Home & Family Prosperity",
+    (4, 9):   "Higher Learning & Knowledge Depth",
+    (5, 9):   "Mentorship & Strategic Breakthroughs",
+    (7, 11):  "Partnerships & Collaborative Wins",
+    (1, 5):   "Personal Vitality & Creative Momentum",
+}
+
+POS_INTENSITY_PREFIXES = {
+    "high": [
+        "Strong surge in",
+        "High-momentum window for",
+        "Peak alignment supporting",
+        "Standout phase for",
+    ],
+    "moderate": [
+        "Steady progress toward",
+        "Constructive backing for",
+        "Favorable alignment for",
+        "Productive stretch for",
+    ],
+    "mild": [
+        "Gradual traction in",
+        "Balanced support for",
+        "Measured headway with",
+        "Consistent backing for",
+    ],
+}
+
+POS_PAIR_OUTCOME_POOLS = {
+    (10, 11): [
+        "career authority, promotion opportunities, and senior-level recognition",
+        "stepping into broader leadership scope and high-visibility milestones",
+        "achieving major professional targets and organizational backing",
+    ],
+    (6, 10): [
+        "clearing key workplace deliverables and outperforming benchmarks",
+        "strong competitive edge, operational mastery, and peer recognition",
+        "favorable momentum for role expansion, interviews, or new responsibilities",
+        "rewarding execution on demanding projects and steady career traction",
+    ],
+    (2, 11): [
+        "notable financial inflow, bonus realization, and personal savings",
+        "expanding earning capacity and profitable return on prior efforts",
+        "stronger wealth accumulation and timely closure of financial goals",
+    ],
+    (2, 6): [
+        "improved liquidity, closing pending receivables, and streamlined budgets",
+        "paying down liabilities and building predictable cash flow",
+        "disciplined financial management and steady resource growth",
+    ],
+    (9, 12): [
+        "international travel, cross-border projects, and global assignments",
+        "overseas connections, remote collaboration, and broader horizons",
+        "productive long-distance relocation planning or international outreach",
+    ],
+    (3, 9): [
+        "productive long-distance journeys, networking, and executive certifications",
+        "strategic outreach, publishing ideas, and skill upgrades",
+        "expanding professional circles and favorable travel logistics",
+    ],
+    (4, 11): [
+        "home upgrades, property investments, vehicles, and domestic comfort",
+        "long-term asset building and harmonious family celebrations",
+        "foundational stability and rewarding improvements to living spaces",
+    ],
+    (4, 9): [
+        "completing specialized certifications, licensing, or formal training",
+        "deep-dive research, technical mastery, and structured knowledge building",
+        "publishing insights, advisory work, and alignment with senior mentors",
+    ],
+    (5, 9): [
+        "strategic breakthroughs, innovative problem-solving, and clear judgment",
+        "mentoring others, sharing domain expertise, and intellectual recognition",
+        "mastering complex subjects and rewarding creative initiatives",
+    ],
+    (7, 11): [
+        "harmonious partnerships, client wins, and mutually beneficial agreements",
+        "strengthening key alliances and productive joint ventures",
+        "cooperative teamwork and smooth interpersonal milestones",
+    ],
+    (1, 5): [
+        "personal vitality, creative clarity, and self-initiated milestones",
+        "renewed confidence, sharp focus, and independent project launches",
+        "high personal energy and recognition for individual talent",
+    ],
+    (1, 11): [
+        "personal initiative, confidence, and timely realization of plans",
+        "self-directed breakthroughs and strong backing from your network",
+    ],
+    (5, 11): [
+        "skill mastery, advisory wins, and rewarding personal projects",
+        "turning creative ideas into tangible gains and recognition",
+    ],
+}
+
+POS_SINGLE_OUTCOMES = {
+    1: "personal confidence and self-directed initiatives",
+    2: "financial stability and family resource building",
+    3: "productive communication, writing, and short-distance logistics",
+    4: "domestic peace, property upkeep, and foundational security",
+    5: "creative expression, learning, and analytical clarity",
+    6: "consistent daily output and overcoming routine competition",
+    7: "cooperative alliances and smooth interpersonal dynamics",
+    9: "long-range planning, travel, and supportive guidance",
+    10: "professional accountability and visible status gains",
+    11: "fulfillment of key objectives and supportive network backing",
+    12: "behind-the-scenes preparation, research, and restful recovery",
+}
+
+NEG_INTENSITY_PREFIXES = {
+    "high": [
+        "Heightened caution around",
+        "Pronounced pressure involving",
+        "Elevated friction from",
+    ],
+    "moderate": [
+        "Noticeable headwinds with",
+        "Periodic strain around",
+        "Added vigilance needed for",
+    ],
+    "mild": [
+        "Mild pacing window marked by",
+        "Lower-momentum stretch with",
+        "Routine consolidation phase involving",
+    ],
+}
+
+NEG_PAIR_OUTCOME_POOLS = {
+    (8, 12): [
+        "unpredictable schedule shifts and unplanned out-of-pocket expenses",
+        "last-minute itinerary changes, audit/tax reviews, and lower energy",
+        "hidden bottlenecks and sudden adjustments to ongoing plans",
+    ],
+    (6, 8): [
+        "heavy operational workload and sudden administrative bottlenecks",
+        "intense deadline pressure and unexpected troubleshooting at work",
+        "elevated stress levels requiring strict pacing and rest",
+    ],
+    (5, 8): [
+        "temporary role uncertainty and fluctuating project priorities",
+        "hesitation around speculative decisions and shifting timelines",
+    ],
+    (3, 6): [
+        "communication overload and minor delays in routine logistics",
+        "dense administrative follow-ups and short-term scheduling friction",
+    ],
+    (6, 12): [
+        "elevated recurring expenses and physical fatigue from overwork",
+        "high routine output paired with delayed reimbursements or rest needs",
+    ],
+    (1, 8): [
+        "lower energy reserves and sudden changes in personal priorities",
+        "physical fatigue requiring better sleep and stress management",
+    ],
+    (4, 8): [
+        "unexpected home or vehicle maintenance and domestic schedule shifts",
+        "added household responsibilities disrupting personal routines",
+    ],
+    (7, 12): [
+        "travel-related separation or misaligned expectations in partnerships",
+        "extra effort required to keep communication clear with key allies",
+    ],
+}
+
+NEG_SINGLE_OUTCOMES = {
+    6:  "demanding day-to-day obligations and routine workplace friction",
+    8:  "sudden delays, compliance checks, and abrupt plan adjustments",
+    12: "higher cash outflow, travel or paperwork lags, and need for extra rest",
+    5:  "hesitation in decision-making and shifting short-term priorities",
+    3:  "scattered focus and administrative follow-up delays",
+}
+
+NEG_ADVICE_TAILS = [
+    "pace commitments and keep buffer timelines.",
+    "double-check agreements and avoid impulsive leaps.",
+    "prioritize rest and disciplined resource tracking.",
+    "focus on steady maintenance rather than rushed launches.",
+]
+
+
+def _format_plain_date_span(s_dt: datetime, e_dt: datetime) -> str:
+    if s_dt.date() == e_dt.date():
+        return s_dt.strftime("%b %d, %Y")
+    if s_dt.year == e_dt.year and s_dt.month == e_dt.month:
+        return f"{s_dt.strftime('%b')} {s_dt.day} – {e_dt.day}, {e_dt.year}"
+    if s_dt.year == e_dt.year:
+        return f"{s_dt.strftime('%b')} {s_dt.day} – {e_dt.strftime('%b')} {e_dt.day}, {e_dt.year}"
+    return f"{s_dt.strftime('%b')} {s_dt.day}, {s_dt.year} – {e_dt.strftime('%b')} {e_dt.day}, {e_dt.year}"
+
+
+def _derive_dynamic_year_theme(
+    year_house_weights: dict,
+    has_md_shift: bool,
+    has_bhukti_shift: bool,
+    net_balance: float,
+) -> str:
+    ranked_domains = []
+    for pair, label in DOMAIN_LABELS.items():
+        score = (year_house_weights.get(pair[0], 0.0) + year_house_weights.get(pair[1], 0.0)) / 2.0
+        if score > 0:
+            ranked_domains.append((score, label))
+    ranked_domains.sort(key=lambda x: -x[0])
+
+    if ranked_domains:
+        primary_label = ranked_domains[0][1]
+        if len(ranked_domains) > 1 and (ranked_domains[0][0] - ranked_domains[1][0]) < 1.5:
+            secondary_short = ranked_domains[1][1].split("&")[0].strip()
+            if secondary_short.lower() not in primary_label.lower():
+                primary_label = f"{primary_label} & {secondary_short}"
+    else:
+        primary_label = "Strategic Consolidation & Steady Execution"
+
+    if net_balance < -0.6:
+        primary_label = "Restructuring, Caution & Disciplined Pacing"
+
+    if has_md_shift:
+        return f"Major Cycle Reset • {primary_label}"
+    return primary_label
+
+
+def _pick_from_pool(pool: list, used_angles: set, seed_idx: int) -> str:
+    for offset in range(len(pool)):
+        candidate = pool[(seed_idx + offset) % len(pool)]
+        if candidate not in used_angles:
+            used_angles.add(candidate)
+            return candidate
+    return pool[seed_idx % len(pool)]
+
+
+def _compose_positive_text(
+    win: dict,
+    topic_target: set,
+    cusp_sub_lords: set,
+    peak_dates_dt: list,
+    used_angles: set,
+    global_used: set,
+    variant_idx: int,
+) -> str:
+    houses = win["houses"]
+    net = win["net"]
+    tier = "high" if net >= 3.5 else ("moderate" if net >= 1.5 else "mild")
+    prefixes = POS_INTENSITY_PREFIXES[tier]
+
+    matched_pairs = [
+        (len(set(pair) & topic_target), pair, pool)
+        for pair, pool in POS_PAIR_OUTCOME_POOLS.items()
+        if set(pair).issubset(houses)
+    ]
+    matched_pairs.sort(key=lambda x: (-x[0], x[1]))
+
+    if matched_pairs:
+        core_phrase = _pick_from_pool(matched_pairs[0][2], used_angles, variant_idx)
+        if len(matched_pairs) > 1 and matched_pairs[1][1] != matched_pairs[0][1]:
+            sec_angle = _pick_from_pool(matched_pairs[1][2], used_angles, variant_idx + 1)
+            secondary_short = sec_angle.split(",")[0]
+            if secondary_short not in core_phrase:
+                core_phrase = f"{core_phrase}, alongside {secondary_short}"
+    else:
+        singles = [POS_SINGLE_OUTCOMES[h] for h in sorted(houses) if h in POS_SINGLE_OUTCOMES][:2]
+        core_phrase = " and ".join(singles) if singles else "constructive momentum across ongoing priorities"
+
+    has_peak_overlap = any(win["start"].date() <= d.date() <= win["end"].date() for d in peak_dates_dt)
+    has_cusp_backing = bool(win["active_lords"] & cusp_sub_lords)
+
+    if has_peak_overlap and has_cusp_backing:
+        anchor = ", backed by strong natal promise and peak timing alignment."
+    elif has_peak_overlap:
+        anchor = ", coinciding with high-confluence peak trigger dates."
+    elif has_cusp_backing:
+        anchor = ", reinforced by direct natal cusp promise."
+    else:
+        anchor = "."
+
+    for offset in range(len(prefixes)):
+        prefix = prefixes[(variant_idx + offset) % len(prefixes)]
+        candidate = f"{prefix} {core_phrase}{anchor}"
+        if candidate not in global_used:
+            global_used.add(candidate)
+            return candidate
+
+    cap_phrase = core_phrase[0].upper() + core_phrase[1:]
+    alt_candidate = f"{cap_phrase} come into strong focus during this stretch{anchor}"
+    global_used.add(alt_candidate)
+    return alt_candidate
+
+
+def _compose_negative_text(
+    win: dict,
+    topic_neg: set,
+    used_angles: set,
+    global_used: set,
+    variant_idx: int,
+    is_mild_fallback: bool = False,
+) -> str:
+    houses = win["houses"]
+    severity = win["neg_score"] - win["pos_score"]
+    tier = "mild" if is_mild_fallback else ("high" if severity >= 2.5 else "moderate")
+    prefixes = NEG_INTENSITY_PREFIXES[tier]
+
+    matched_pairs = [
+        (len(set(pair) & topic_neg), pair, pool)
+        for pair, pool in NEG_PAIR_OUTCOME_POOLS.items()
+        if set(pair).issubset(houses)
+    ]
+    matched_pairs.sort(key=lambda x: (-x[0], x[1]))
+
+    if matched_pairs:
+        core_phrase = _pick_from_pool(matched_pairs[0][2], used_angles, variant_idx)
+    else:
+        singles = [NEG_SINGLE_OUTCOMES[h] for h in sorted(houses) if h in NEG_SINGLE_OUTCOMES][:2]
+        core_phrase = " and ".join(singles) if singles else "elevated routine workload and schedule friction"
+
+    for offset in range(len(prefixes)):
+        prefix = prefixes[(variant_idx + offset) % len(prefixes)]
+        tail = NEG_ADVICE_TAILS[(variant_idx + offset) % len(NEG_ADVICE_TAILS)]
+        candidate = f"{prefix} {core_phrase}; {tail}"
+        if candidate not in global_used:
+            global_used.add(candidate)
+            return candidate
+
+    fallback = f"Watch for {core_phrase}; {NEG_ADVICE_TAILS[variant_idx % len(NEG_ADVICE_TAILS)]}"
+    global_used.add(fallback)
+    return fallback
+
+
+def build_yearly_summary(
+    birth_cfg: dict,
+    engine_cfg: dict,
+    query_cfg: dict,
+    outlook_cfg: dict,
+    planets: dict,
+    planet_houses: dict,
+    cusp_eval: dict = None,
+    peak_dates: list = None,
+) -> dict:
+    """
+    Generates a compositional, non-repetitive N-year plain-language Year-by-Year Summary
+    (Positives & Negatives) with multi-angle phrase rotation, authentic lowest-score
+    caution fallback (zero synthetic dates), clean year titles, and peak-date anchors.
+    """
+    years_count = max(1, int(outlook_cfg.get("yearly_summary_years") or outlook_cfg.get("outlook_years", 5)))
+    start_raw = (outlook_cfg.get("yearly_summary_start") or outlook_cfg.get("outlook_start", "today")).strip()
+    if not start_raw or start_raw.lower() == "today":
+        base_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    else:
+        base_start = datetime.strptime(start_raw, "%Y-%m-%d")
+
+    start_year = base_start.year
+    end_year = start_year + years_count - 1
+    span_start = datetime(start_year, 1, 1)
+    span_end = datetime(end_year, 12, 31)
+
+    periods = generate_dasha_periods(
+        birth_cfg["datetime"],
+        planets["Chandra"],
+        engine_cfg["year_days"],
+        span_start,
+        span_end,
+        max_depth=3,
+    )
+
+    topic_key = query_cfg["topic"]
+    preset = query_cfg["topic_presets"][topic_key]
+    topic_target = set(preset["houses"])
+    topic_neg = set(preset.get("neg_houses", (8, 12)))
+
+    cusp_sub_lords = set()
+    if cusp_eval:
+        for h in preset.get("cusps", ()):
+            if h in cusp_eval:
+                cusp_sub_lords.add(cusp_eval[h]["sub_lord"])
+
+    peak_dates_dt = []
+    if peak_dates:
+        for item in peak_dates:
+            d_str = item.get("date") or item.get("peak_date")
+            if d_str:
+                try:
+                    peak_dates_dt.append(datetime.strptime(d_str[:10], "%Y-%m-%d"))
+                except ValueError:
+                    pass
+
+    broad_pos = topic_target | {2, 4, 5, 6, 7, 9, 10, 11}
+    broad_neg = topic_neg | {6, 8, 12}
+
+    used_pos_angles = set()
+    used_neg_angles = set()
+    global_used_pos = set()
+    global_used_neg = set()
+    entries = []
+
+    for idx in range(years_count):
+        yr = start_year + idx
+        yr_start = datetime(yr, 1, 1)
+        yr_end = datetime(yr, 12, 31)
+
+        year_house_weights = {h: 0.0 for h in range(1, 13)}
+        yr_mds = set()
+        yr_bhuktis = set()
+        scored_windows = []
+
+        for chain, p_s, p_e in periods:
+            eff_s = max(yr_start, p_s)
+            eff_e = min(yr_end, p_e)
+            dur_days = (eff_e - eff_s).days
+            if dur_days < 12:
+                continue
+
+            if len(chain) >= 1:
+                yr_mds.add(chain[0])
+            if len(chain) >= 2:
+                yr_bhuktis.add((chain[0], chain[1]))
+
+            active_lords = set(chain[1:]) if len(chain) > 1 else set(chain)
+            active_houses = set()
+            for lord in active_lords:
+                h_set = planet_houses.get(lord, set())
+                active_houses.update(h_set)
+                for h in h_set:
+                    year_house_weights[h] += dur_days / 30.0
+
+            pos_score = len(active_houses & broad_pos) + 1.5 * len(active_houses & topic_target)
+            neg_score = len(active_houses & broad_neg) + 1.5 * len(active_houses & topic_neg)
+
+            scored_windows.append({
+                "start": eff_s,
+                "end": eff_e,
+                "days": dur_days,
+                "active_lords": active_lords,
+                "houses": active_houses,
+                "pos_score": pos_score,
+                "neg_score": neg_score,
+                "net": pos_score - neg_score,
+            })
+
+        has_md_shift = len(yr_mds) > 1
+        has_bhukti_shift = len(yr_bhuktis) > 1
+
+        total_net = sum(w["net"] * w["days"] for w in scored_windows) / 365.0 if scored_windows else 0.0
+        theme = _derive_dynamic_year_theme(year_house_weights, has_md_shift, has_bhukti_shift, total_net)
+
+        pos_pool = [w for w in scored_windows if w["net"] >= 0.5]
+        neg_pool = [w for w in scored_windows if w["net"] < 0.5]
+
+        pos_candidates = sorted(
+            pos_pool,
+            key=lambda x: (-x["net"], -x["pos_score"], -x["days"]),
+        )[:3]
+        pos_candidates.sort(key=lambda x: x["start"])
+
+        is_mild_caution = False
+        if neg_pool:
+            neg_candidates = sorted(
+                neg_pool,
+                key=lambda x: (x["net"], -x["neg_score"], -x["days"]),
+            )[:2]
+        else:
+            is_mild_caution = True
+            selected_pos_starts = {w["start"] for w in pos_candidates}
+            remaining = [w for w in scored_windows if w["start"] not in selected_pos_starts]
+            fallback_pool = remaining if remaining else scored_windows
+            neg_candidates = sorted(
+                fallback_pool,
+                key=lambda x: (x["net"], -x["neg_score"], x["days"]),
+            )[:1]
+
+        neg_candidates.sort(key=lambda x: x["start"])
+
+        positives = []
+        for w_idx, w in enumerate(pos_candidates):
+            desc = _compose_positive_text(
+                win=w,
+                topic_target=topic_target,
+                cusp_sub_lords=cusp_sub_lords,
+                peak_dates_dt=peak_dates_dt,
+                used_angles=used_pos_angles,
+                global_used=global_used_pos,
+                variant_idx=idx * 3 + w_idx,
+            )
+            positives.append({
+                "date_range": _format_plain_date_span(w["start"], w["end"]),
+                "description": desc,
+            })
+
+        negatives = []
+        for w_idx, w in enumerate(neg_candidates):
+            desc = _compose_negative_text(
+                win=w,
+                topic_neg=topic_neg,
+                used_angles=used_neg_angles,
+                global_used=global_used_neg,
+                variant_idx=idx * 2 + w_idx,
+                is_mild_fallback=is_mild_caution,
+            )
+            negatives.append({
+                "date_range": _format_plain_date_span(w["start"], w["end"]),
+                "description": desc,
+            })
+
+        if not positives and scored_windows:
+            top_w = max(scored_windows, key=lambda x: (x["pos_score"], x["days"]))
+            positives.append({
+                "date_range": _format_plain_date_span(top_w["start"], top_w["end"]),
+                "description": "Steady execution on ongoing responsibilities and structured long-term planning.",
+            })
+
+        entries.append({
+            "year": yr,
+            "theme": theme,
+            "positives": positives,
+            "negatives": negatives,
+        })
+
+    return {
+        "years": years_count,
+        "start_year": start_year,
+        "end_year": end_year,
+        "entries": entries,
+    }
+
+
+=== FILE: kp_astro/topic_addons.py ===
+"""
+kp_astro/topic_addons.py
+Topic-specific KP analyzers:
+  1. Health Caution Watchlist (KP Anatomical Vulnerability & Emphasis Tiers)
+  2. Marriage Partner Origin & Career Profile (7th Cusp Rotation)
+"""
+
+from kp_astro.constants import (
+    HOUSE_BODY_PARTS,
+    LEVEL_WEIGHTS,
+    PLANET_BODY_PARTS,
+    PLANET_INDUSTRIES,
+    SIGN_ELEMENT_DIRECTION,
+)
+
+
+def get_emphasis_tier(points: float) -> str:
+    if points >= 6.0:
+        return "High"
+    if points >= 3.0:
+        return "Moderate"
+    return "Mild"
+
+
+def analyze_health_body_vulnerabilities(
+    levels: dict,
+    planet_houses: dict,
+    neg_alerts: dict,
+    risk_periods: list,
+) -> dict:
+    """Returns Caution Watchlist entries with KP Emphasis Tiers (High/Moderate/Mild) and KP points."""
+    disease_houses = (6, 8, 12)
+    watchlist = []
+
+    for rp in risk_periods:
+        active_lords = rp["chain"].split("-")[1:] if "-" in rp["chain"] else [rp["chain"]]
+        neg_lords = [l for l in dict.fromkeys(active_lords) if l in neg_alerts["strong_ab"]]
+        if not neg_lords:
+            neg_lords = list(dict.fromkeys(active_lords))
+
+        part_scores = {}
+
+        for lord in neg_lords:
+            lord_disease_pts = 0.0
+            for h in disease_houses:
+                h_pts = 0.0
+                for lvl, wt in LEVEL_WEIGHTS.items():
+                    if lord in levels[h][lvl]:
+                        h_pts += wt
+                if h_pts > 0:
+                    lord_disease_pts += h_pts
+                    h_part = HOUSE_BODY_PARTS[h]
+                    part_scores[h_part] = round(part_scores.get(h_part, 0.0) + h_pts, 1)
+
+            p_part = PLANET_BODY_PARTS.get(lord, "")
+            if p_part and lord_disease_pts > 0:
+                part_scores[p_part] = round(max(part_scores.get(p_part, 0.0), lord_disease_pts * 0.75), 1)
+
+        ranked_parts = sorted(part_scores.items(), key=lambda x: (-x[1], x[0]))[:3]
+        parts_detail = [
+            {
+                "part": part_name,
+                "points": pts,
+                "tier": get_emphasis_tier(pts),
+            }
+            for part_name, pts in ranked_parts
+        ]
+
+        summary_str = ", ".join(
+            f"{item['part']} [{item['tier']} — {item['points']:.1f} pts]"
+            for item in parts_detail
+        )
+
+        watchlist.append({
+            "span": rp["span"],
+            "parts": parts_detail,
+            "body_parts": summary_str,
+        })
+
+    return {
+        "watchlist": watchlist,
+        "disclaimer": "KP astrological significator emphasis (High >= 6.0 pts, Moderate >= 3.0 pts, Mild < 3.0 pts); not a medical diagnosis.",
+    }
+
+import re
+
+def group_body_watchlist_by_year(watchlist: list) -> dict:
+    """
+    Groups Body-Part Sensitivity Caution Watchlist entries by calendar year
+    for the standalone year-wise horizontal UI card.
+    """
+    by_year = {}
+    tier_rank = {"High": 3, "Moderate": 2, "Mild": 1}
+
+    for item in watchlist:
+        span = item.get("span", "")
+        years = sorted(set(re.findall(r"\b(20\d{2})\b", span)))
+        if not years:
+            years = ["General"]
+
+        # Determine highest emphasis tier in this row
+        row_parts = item.get("parts", [])
+        top_tier = max((p.get("tier", "Mild") for p in row_parts), key=lambda t: tier_rank.get(t, 0), default="Mild")
+
+        for yr in years:
+            bucket = by_year.setdefault(yr, {"year": yr, "highest_tier": "Mild", "entries": []})
+            if tier_rank.get(top_tier, 0) > tier_rank.get(bucket["highest_tier"], 0):
+                bucket["highest_tier"] = top_tier
+            bucket["entries"].append(item)
+
+    sorted_years = sorted(by_year.values(), key=lambda x: x["year"])
+    return {
+        "years": len(sorted_years),
+        "start_year": sorted_years[0]["year"] if sorted_years else "",
+        "end_year": sorted_years[-1]["year"] if sorted_years else "",
+        "entries": sorted_years,
+        "disclaimer": (
+            "KP astrological significator emphasis (High >= 6.0 pts, Moderate >= 3.0 pts, "
+            "Mild < 3.0 pts); not a medical diagnosis."
+        ),
+    }
+
+def analyze_marriage_partner_profile(
+    planets: dict,
+    cusps: list,
+    p_info: dict,
+    p_houses: dict,
+    cusp_eval: dict,
+) -> dict:
+    """
+    Evaluates the 7th Cusp (Partner's 1st House) using KP rotation:
+      - House 7  = Partner's personality & appearance
+      - House 1  = 7th from 7th (Partner's business/partnerships)
+      - House 4  = 10th from 7th (Partner's career & status)
+      - House 3/9/12 = Origin, travel, domestic vs. international ties
+    """
+    c7 = cusp_eval[7]
+    c7_sign = c7["sign"]
+    c7_star = c7["star_lord"]
+    c7_sub = c7["sub_lord"]
+
+    element, direction = SIGN_ELEMENT_DIRECTION.get(c7_sign, ("Earth", "South"))
+
+    sub_houses = set(c7["signifies_houses"])
+    star_houses = set(p_houses.get(c7_star, set()))
+    combined_houses = sorted(sub_houses | star_houses)
+
+    # 1. Domestic vs. International
+    foreign_hits = sub_houses & {9, 12}
+    domestic_hits = sub_houses & {2, 3, 4}
+
+    if foreign_hits and not domestic_hits:
+        origin_scope = "International / Distant Relocation"
+        origin_detail = (
+            f"7th Sub-Lord ({c7_sub}) strongly activates Houses {sorted(foreign_hits)} "
+            f"without local 3rd/4th anchors—indicating a partner from abroad, another state, or met via overseas/long-distance travel."
+        )
+    elif foreign_hits and domestic_hits:
+        origin_scope = "Domestic Roots with MNC / Cross-Regional Link"
+        origin_detail = (
+            f"7th Sub-Lord ({c7_sub}) blends local houses {sorted(domestic_hits)} with {sorted(foreign_hits)}—"
+            f"indicating shared cultural/domestic roots combined with metro, MNC, or interstate mobility."
+        )
+    else:
+        origin_scope = "Domestic / Same Cultural & Regional Roots"
+        origin_detail = (
+            f"7th Sub-Lord ({c7_sub}) and Star Lord ({c7_star}) anchor in Houses {combined_houses} "
+            f"(strong 3rd/4th family & local network links, zero 9th/12th isolation)—indicating same country/state origins."
+        )
+
+    # 2. Meeting Channel
+    if 4 in sub_houses or 2 in sub_houses:
+        meeting_channel = "Family Network, Relatives, or Semi-Arranged Community Introduction"
+    elif 6 in sub_houses or 10 in sub_houses:
+        meeting_channel = "Workplace, Professional Network, or Industry Conference"
+    elif 5 in sub_houses or 11 in sub_houses:
+        meeting_channel = "Mutual Friends, Social Circle, or Shared Interest Group"
+    elif 3 in sub_houses or 9 in sub_houses:
+        meeting_channel = "Travel, Seminar, Online Platform, or Educational/Training Circle"
+    else:
+        meeting_channel = "Extended Social & Family Introductions"
+
+    # 3. Career: Job vs. Business (Rotated: House 4 = 10th from 7th, House 1 = 7th from 7th)
+    partner_career_hits = sub_houses & {1, 4, 7, 10}
+    service_hits = sub_houses & {6, 10}
+    business_hits = sub_houses & {1, 4, 7, 8, 11}
+
+    if len(business_hits) > len(service_hits):
+        work_mode = "Independent Business, Family Enterprise, or Senior Executive Leadership"
+    elif len(service_hits) > len(business_hits):
+        work_mode = "Structured Corporate / Salaried Career or Public Sector Leadership"
+    else:
+        work_mode = "Hybrid: Senior Salaried Leadership with Entrepreneurial / Advisory Scope"
+
+    career_rationale = (
+        f"7th Sub-Lord ({c7_sub}) signifies Houses {sorted(sub_houses)} "
+        f"(Rotated Partner Career Houses hit: {sorted(partner_career_hits) or ['General']}) "
+        f"backed by 7th Star Lord ({c7_star})."
+    )
+
+    # 4. Industries
+    primary_industry = PLANET_INDUSTRIES.get(c7_sub, "Management & Consulting")
+    secondary_industry = PLANET_INDUSTRIES.get(c7_star, "Commerce & Administration")
+
+    return {
+        "cusp7_deg": c7["cusp_deg"],
+        "cusp7_sign": c7_sign,
+        "element": element,
+        "direction": f"{direction} ({c7_sign} - {element} Sign)",
+        "star_lord": c7_star,
+        "sub_lord": c7_sub,
+        "signifies_houses": combined_houses,
+        "origin_scope": origin_scope,
+        "origin_detail": origin_detail,
+        "meeting_channel": meeting_channel,
+        "work_mode": work_mode,
+        "career_rationale": career_rationale,
+        "primary_industry": f"{c7_sub}: {primary_industry}",
+        "secondary_industry": f"{c7_star}: {secondary_industry}",
+    }
+
+def print_marriage_partner_console(report_data: dict) -> None:
+    """Prints the Partner Origin & Career section to console if topic == marriage."""
+    pp = report_data.get("partner_profile") or (report_data.get("addons") or {}).get("marriage_partner")
+    if not pp:
+        return
+    print(f"\n=== 1B. MARRIAGE PARTNER ORIGIN & CAREER PROFILE (7TH CUSP: {pp['cusp7_sign']} | Sub: {pp['sub_lord']}) ===")
+    print(f"Origin Scope : {pp['origin_scope']}")
+    print(f"Direction    : {pp['direction']}")
+    print(f"Meeting Mode : {pp['meeting_channel']}")
+    print(f"Career Mode  : {pp['work_mode']}")
+    print(f"Industries   : {pp['primary_industry']} | {pp['secondary_industry']}")
+
+# Add at the top of topic_addons.py if not already in constants.py
+PLANET_JOB_ROLES = {
+    "Sooriyan": "Executive, Director, Public Sector Lead, Dept. Head",
+    "Chandra":  "Operations Lead, Client Relations, Healthcare/HR Specialist",
+    "Sevvai":   "Engineer (Mech/Civil/Ops), Site Lead, Technical Manager",
+    "Budhan":   "Software Engineer, Analyst, Consultant, Accountant",
+    "Guru":     "Principal Advisor, Educator, Legal/Finance Counsel, Architect",
+    "Sukran":   "Product/UX Designer, Brand Lead, Creative/Hospitality Manager",
+    "Shani":    "Systems Architect, Program Manager, Supply Chain/Infra Lead",
+    "Rahu":     "AI/Data Specialist, Global MNC Lead, Cross-Border Consultant",
+    "Ketu":     "R&D Specialist, Security Auditor, Niche Technical Architect",
+}
+
+PLANET_EDU_DOMAINS = {
+    "Sooriyan": "Public Admin, Political Science, Medicine, Executive MBA",
+    "Chandra":  "Medicine, Nursing, Psychology, Hospitality, Life Sciences",
+    "Sevvai":   "Mechanical/Civil/Electrical Engineering, Robotics, Surgery",
+    "Budhan":   "Computer Science, Data Science, Commerce, Economics, Finance",
+    "Guru":     "Law, Teaching/PhD, Finance, Economics, Management (MBA)",
+    "Sukran":   "Architecture, UI/UX Design, Media, Fine Arts, Hospitality",
+    "Shani":    "Core Engineering, Geology, Industrial Mgmt, Infrastructure",
+    "Rahu":     "AI/ML, Software Eng, Aerospace, Biotech, Intl. Business",
+    "Ketu":     "Research (PhD), Cybersecurity, Electronics, Niche Sciences",
+}
+
+
+def analyze_job_profile(
+    planets: dict,
+    cusps: list,
+    p_info: dict,
+    p_houses: dict,
+    cusp_eval: dict,
+    neg_alerts: dict | None = None,
+) -> dict:
+    """
+    Evaluates the 10th Cusp (Career/Role) & 6th Cusp (Service/Job):
+      - Houses 2, 6, 10, 11 = Salary, Role Growth, Gains
+      - Houses 3, 9, 12     = Relocation, City/Country, Abroad links
+    """
+    c10 = cusp_eval[10]
+    c6 = cusp_eval[6]
+
+    c10_sign = c10["sign"]
+    c10_star = c10["star_lord"]
+    c10_sub = c10["sub_lord"]
+
+    element, direction = SIGN_ELEMENT_DIRECTION.get(c10_sign, ("Earth", "South"))
+
+    sub_houses = set(c10["signifies_houses"]) | set(c6["signifies_houses"])
+    star_houses = set(p_houses.get(c10_star, set()))
+    combined_houses = sorted(sub_houses | star_houses)
+
+    # 1. Location Scope (City / Country)
+    foreign_hits = sub_houses & {9, 12}
+    domestic_hits = sub_houses & {2, 3, 4}
+
+    if foreign_hits and not domestic_hits:
+        location_scope = "International / Overseas (Abroad)"
+        location_detail = (
+            f"10th/6th Sub-Lords ({c10_sub}, {c6['sub_lord']}) activate Houses {sorted(foreign_hits)} "
+            f"without strong 3rd/4th home anchors—favoring foreign countries or global hubs."
+        )
+    elif foreign_hits and domestic_hits:
+        location_scope = "Major Metro / MNC / Interstate Mobility"
+        location_detail = (
+            f"Combines domestic anchors {sorted(domestic_hits)} with {sorted(foreign_hits)}—"
+            f"favoring Tier-1 cities, MNC offices, or hybrid/cross-border roles."
+        )
+    else:
+        location_scope = "Home City / Regional Base"
+        location_detail = (
+            f"Anchored in Houses {combined_houses} with local 2nd/3rd/4th links and no 9th/12th isolation—"
+            f"favoring current city/country or remote work from home."
+        )
+
+    # 2. Type of Job & Role
+    primary_industry = PLANET_INDUSTRIES.get(c10_sub, "Management & Consulting")
+    secondary_industry = PLANET_INDUSTRIES.get(c10_star, "Commerce & Administration")
+    role_profile = PLANET_JOB_ROLES.get(c10_sub, "Specialist / Analyst / Manager")
+
+    # 3. Salary Tier & Indicative Range (Houses 2, 6, 10, 11)
+    strong_neg = set(neg_alerts.get("strong_ab", set())) if neg_alerts else set()
+    wealth_hits = sorted(sub_houses & {2, 6, 10, 11})
+    score = 0
+    if 11 in wealth_hits: score += 2
+    if 2 in wealth_hits:  score += 2
+    if 10 in wealth_hits: score += 1
+    if 6 in wealth_hits:  score += 1
+    if c10_sub in strong_neg:
+        score -= 1
+
+    if score >= 5:
+        salary_tier = "Tier 1 — High Earning Band"
+        salary_range = "Top Quartile for Role (High MNC / Senior / Leadership Comp)"
+    elif score >= 3:
+        salary_tier = "Tier 2 — Above-Average Growth Band"
+        salary_range = "Solid Mid-to-Upper Market Band with Steady Increments"
+    else:
+        salary_tier = "Tier 3 — Stable / Gradual Progression"
+        salary_range = "Market-Standard Band; Stronger Hikes in Favorable Dasha"
+
+    return {
+        "cusp10_deg": c10["cusp_deg"],
+        "cusp10_sign": c10_sign,
+        "element": element,
+        "direction": f"{direction} ({c10_sign} - {element} Sign)",
+        "star_lord": c10_star,
+        "sub_lord": c10_sub,
+        "cusp6_sub_lord": c6["sub_lord"],
+        "signifies_houses": combined_houses,
+        "job_type": f"{c10_sub}: {primary_industry}",
+        "secondary_type": f"{c10_star}: {secondary_industry}",
+        "role": role_profile,
+        "location_scope": location_scope,
+        "location_detail": location_detail,
+        "salary_tier": salary_tier,
+        "salary_range": salary_range,
+        "wealth_houses": wealth_hits,
+    }
+
+
+def analyze_education_profile(
+    planets: dict,
+    cusps: list,
+    p_info: dict,
+    p_houses: dict,
+    cusp_eval: dict,
+) -> dict:
+    """
+    Evaluates the 4th Cusp (Core Education) & 9th Cusp (Higher Education / Specialization):
+      - Houses 4, 5, 9, 11 = Academic Domain & Success
+      - Houses 3, 9, 12    = Study Location (Local vs. Out-of-State vs. Abroad)
+    """
+    c4 = cusp_eval[4]
+    c9 = cusp_eval[9]
+
+    c9_sign = c9["sign"]
+    c9_star = c9["star_lord"]
+    c9_sub = c9["sub_lord"]
+    c4_sub = c4["sub_lord"]
+
+    element, direction = SIGN_ELEMENT_DIRECTION.get(c9_sign, ("Earth", "South"))
+
+    sub_houses = set(c4["signifies_houses"]) | set(c9["signifies_houses"])
+    star_houses = set(p_houses.get(c9_star, set()))
+    combined_houses = sorted(sub_houses | star_houses)
+
+    # 1. Domain of Education
+    primary_domain = PLANET_EDU_DOMAINS.get(c9_sub, "Multidisciplinary Studies")
+    secondary_domain = PLANET_EDU_DOMAINS.get(c4_sub, "Foundational Academics")
+
+    # 2. Study Location (City / Country)
+    foreign_hits = sub_houses & {9, 12}
+    domestic_hits = sub_houses & {2, 3, 4}
+
+    if foreign_hits and not domestic_hits:
+        location_scope = "International / Study Abroad"
+        location_detail = (
+            f"9th/4th Sub-Lords ({c9_sub}, {c4_sub}) strongly link to Houses {sorted(foreign_hits)} "
+            f"without domestic 3rd/4th locks—favoring overseas universities."
+        )
+    elif foreign_hits and domestic_hits:
+        location_scope = "Out-of-State Metro / Global Program"
+        location_detail = (
+            f"Blends local houses {sorted(domestic_hits)} with {sorted(foreign_hits)}—"
+            f"favoring reputed out-of-state institutions or dual/exchange programs."
+        )
+    else:
+        location_scope = "Home City / Domestic Institution"
+        location_detail = (
+            f"Anchored in Houses {combined_houses} (strong local 3rd/4th ties)—"
+            f"favoring universities in the home city, state, or country."
+        )
+
+    return {
+        "cusp9_deg": c9["cusp_deg"],
+        "cusp9_sign": c9_sign,
+        "cusp4_sign": c4["sign"],
+        "element": element,
+        "direction": f"{direction} ({c9_sign} - {element} Sign)",
+        "star_lord": c9_star,
+        "sub_lord": c9_sub,
+        "cusp4_sub_lord": c4_sub,
+        "signifies_houses": combined_houses,
+        "primary_domain": f"{c9_sub}: {primary_domain}",
+        "secondary_domain": f"{c4_sub}: {secondary_domain}",
+        "location_scope": location_scope,
+        "location_detail": location_detail,
+    }
+
+
+def print_job_profile_console(report_data: dict) -> None:
+    jp = report_data.get("job_profile") or (report_data.get("addons") or {}).get("job_profile")
+    if not jp:
+        return
+    print(f"\n=== 1B. JOB & CAREER PROFILE (10TH CUSP: {jp['cusp10_sign']} | Sub: {jp['sub_lord']}) ===")
+    print(f"Type of Job  : {jp['job_type']}")
+    print(f"Role         : {jp['role']}")
+    print(f"Location     : {jp['location_scope']} | {jp['direction']}")
+    print(f"Salary Band  : {jp['salary_tier']} — {jp['salary_range']}")
+
+
+def print_education_profile_console(report_data: dict) -> None:
+    ep = report_data.get("education_profile") or (report_data.get("addons") or {}).get("education_profile")
+    if not ep:
+        return
+    print(f"\n=== 1B. EDUCATION PROFILE (9TH CUSP: {ep['cusp9_sign']} | Sub: {ep['sub_lord']}) ===")
+    print(f"Domain       : {ep['primary_domain']}")
+    print(f"Supporting   : {ep['secondary_domain']}")
+    print(f"Location     : {ep['location_scope']} | {ep['direction']}")
+
+=== FILE: run_kp.py ===
+import configparser, re
+from pathlib import Path
+
+def _resolve_output_html(cfg_path="kp_config.properties"):
+    c = configparser.ConfigParser()
+    c.read(cfg_path, encoding="utf-8")
+    raw = ""
+    if "profile" in c:
+        raw = c["profile"].get("active_profile", "").strip()
+    if not raw and "birth" in c:
+        raw = c["birth"].get("active_profile", "").strip() or c["birth"].get("name", "").strip()
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")
+    return f"kp_report_out_{safe}.html" if safe else "kp_report_out.html"
+
+"""
+run_kp.py
+Entry point for the modular KP Astrology engine and dashboard generator.
+"""
+
+from kp_astro.config_loader import load_config_from_properties
+from kp_astro.console_printer import print_console_report
+from kp_astro.dashboard_builder import export_dashboard, get_kp_report_data
+
+
+def main():
+    # Switch profiles either via kp_config.properties (`active_profile = ...` or `[birth] name = ...`)
+    # or by passing active_profile="Mitra" / "Pavii" / "Dhanya" / "Jag" here:
+    active_profile = None
+    active_config = load_config_from_properties("kp_config.properties", active_profile=active_profile)
+    report = get_kp_report_data(active_config)
+    print_console_report(report)
+    export_dashboard(report, templates_dir="templates", output_path=_resolve_output_html())
+
+
+if __name__ == "__main__":
+    main()
+
+
+=== FILE: templates/base.html ===
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jyotish Compass — Celestial Timing &amp; Insights</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+/*__THEME_CSS__*/
+</style>
+</head>
+<body>
+  <!-- Left Sidebar Navigation -->
+  {{PARTIAL_SIDEBAR}}
+
+  <!-- Main Dashboard -->
+  <main class="main" id="sec-dashboard">
+  {{PARTIAL_KPI_SUMMARY}}
+  {{PARTIAL_PARTNER_PROFILE}}
+  {{PARTIAL_JOB_PROFILE}}
+  {{PARTIAL_EDUCATION_PROFILE}}
+  {{PARTIAL_CHARTS_AND_PEAKS}}
+  {{PARTIAL_DASHA_AND_HOUSES}}
+  {{PARTIAL_OUTLOOK_AND_YEARLY}}
+</main>
+
+  {{PARTIAL_SCRIPTS}}
+</body>
+</html>
+
+
+=== FILE: templates/partials/charts_and_peaks.html ===
+<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
+    <div class="grid-2">
+      <div class="card" style="margin-bottom: 0;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Peak Windows Score Trajectory</div>
+            <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
+          </div>
+          <label class="toggle-clean">
+            <input type="checkbox" id="cleanOnlyToggle" />
+            <span>Clean Only (Hide WARN)</span>
+          </label>
+        </div>
+        <div class="chart-box">
+          <canvas id="peakTrajectoryChart"></canvas>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 0;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Planet Strength Scores</div>
+            <div class="card-sub">Weighted KP significator points from target houses</div>
+          </div>
+        </div>
+        <div class="chart-box">
+          <canvas id="planetScoreChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Grouped Peak Windows -->
+    <div class="card" id="sec-peak-windows">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Grouped Peak Windows</div>
+          <div class="card-sub">Click column headers to sort by window, days, or score</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th class="sortable" data-sort="window">Window Span ⇅</th>
+              <th class="sortable" data-sort="days_count">Days ⇅</th>
+              <th class="sortable" data-sort="peak_score">Peak Score ⇅</th>
+              <th class="sortable" data-sort="peak_strength_pct">Strength ⇅</th>
+              <th>Confluence &amp; Reasons</th>
+            </tr>
+          </thead>
+          <tbody id="peakWindowsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Exact Trigger Dates -->
+    <div class="card" id="sec-exact-dates">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Exact Trigger Dates</div>
+          <div class="card-sub">Individual high-confluence days with transit &amp; dasha triggers</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Date</th>
+              <th>Score</th>
+              <th>Strength</th>
+              <th>Reason Tags</th>
+            </tr>
+          </thead>
+          <tbody id="exactDatesBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Aligned Dasha Timeline -->
+    <div class="card" id="sec-timeline">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Aligned Dasha Timeline</div>
+          <div class="card-sub">Period duration comparison &amp; active Dasha lords in the query window</div>
+        </div>
+      </div>
+      <div class="chart-box" style="height: 210px; margin-bottom: 18px;">
+        <canvas id="timelineDurationChart"></canvas>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Dasha Chain</th>
+              <th>Start</th>
+              <th>End</th>
+              <th>Days</th>
+              <th>Tag &amp; Alerts</th>
+            </tr>
+          </thead>
+          <tbody id="timelineBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- House Levels A-D Breakdown & Combined Summary -->
+    <div class="card" id="sec-significators">
+      <div class="card-header">
+        <div>
+          <div class="card-title">House Levels A–D Breakdown &amp; Combined Summary</div>
+          <div class="card-sub">KP 4-fold significator hierarchy for target houses</div>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom: 0;">
+        <div>
+          <div class="card-title" style="font-size: 0.92rem; margin-bottom: 4px;">Combined Master Summary</div>
+          <div class="card-sub" style="margin-bottom: 12px;">Aggregated significators across all target houses</div>
+          <div id="combinedSummaryList"></div>
+        </div>
+        <div>
+          <div class="card-title" style="font-size: 0.92rem; margin-bottom: 4px;">Per-House Breakdown</div>
+          <div class="card-sub" style="margin-bottom: 12px;">Individual house occupants, owners &amp; star lords</div>
+          <div id="perHouseList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cusp Sub-Lord (KP Yes / No Verdicts) -->
+    <div class="card" id="sec-cusp-check">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Cusp Sub-Lord (KP Yes / No Verdicts)</div>
+          <div class="card-sub">Primary cusp promise &amp; engine configuration metadata</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Cusp</th>
+              <th>Sign</th>
+              <th>Sub-Lord</th>
+              <th>Sub-Lord Star</th>
+              <th>Signifies</th>
+              <th>Verdict</th>
+            </tr>
+          </thead>
+          <tbody id="cuspTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Bottom Section: 3-Year Multi-Topic Outlook (Positives & Negatives) -->
+    <!-- <div class="card" id="sec-outlook">
+      <div class="card-header">
+        <div>
+          <div class="card-title" id="outlookTitle">3-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
+          <div class="card-sub" id="outlookSub">Configured multi-year Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
+        </div>
+        <div class="filter-bar">
+          <button class="filter-btn active" data-filter="all">All Topics</button>
+          <button class="filter-btn" data-filter="positive">Favorable</button>
+          <button class="filter-btn" data-filter="mixed">Mixed / Moderate</button>
+          <button class="filter-btn" data-filter="negative">Challenging</button>
+          <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
+        </div>
+      </div>
+      <div class="outlook-grid" id="outlookGrid"></div>
+    </div>
+
+    <div class="card" id="sec-yearly-summary" style="margin-top: 24px;">
+      <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <div class="card-title" id="yearly-summary-title">Year-by-Year Summary</div>
+          <div class="card-sub" id="yearly-summary-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
+        </div>
+        <div id="yearly-filter-pills" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+      </div>
+      <div id="yearly-summary-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; margin-top:16px;"></div>
+    </div>
+  -->
+
+=== FILE: templates/partials/dasha_and_houses.html ===
+
+
+
+=== FILE: templates/partials/education_profile.html ===
+<section id="education-profile-section" class="profile-section-card">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Education &amp; Study Location Profile</div>
+      <div class="card-sub">
+        KP 4th &amp; 9th Cusp Sub-Lord Analysis (Academic Domain &amp; Study Location)
+      </div>
+    </div>
+    <span class="badge badge-info">9th CSL: {{CUSP9_SUB_LORD}} ({{CUSP9_SIGN}})</span>
+  </div>
+
+  <div class="profile-grid-3">
+    <div class="profile-tile">
+      <div class="profile-tile-label">Domain of Education</div>
+      <div class="profile-tile-value">{{EDU_PRIMARY_DOMAIN}}</div>
+      <div class="profile-tile-meta">Supporting (4th CSL: {{CUSP4_SUB_LORD}}): {{EDU_SECONDARY_DOMAIN}}</div>
+    </div>
+
+    <div class="profile-tile">
+      <div class="profile-tile-label">Where (City / Country)</div>
+      <div class="profile-tile-value">{{EDU_LOCATION_SCOPE}}</div>
+      <div class="profile-tile-meta">{{EDU_LOCATION_DETAIL}}</div>
+    </div>
+
+    <div class="profile-tile">
+      <div class="profile-tile-label">Direction &amp; Cusp Signature</div>
+      <div class="profile-tile-value">{{EDU_DIRECTION}}</div>
+      <div class="profile-tile-meta">Signifies Houses: [{{EDU_HOUSES}}]</div>
+    </div>
+  </div>
+</section>
+
+=== FILE: templates/partials/job_profile.html ===
+<section id="job-profile-section" class="profile-section-card">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Career &amp; Job Profile</div>
+      <div class="card-sub">
+        KP 10th &amp; 6th Cusp Sub-Lord Analysis (Industry, Role, Location &amp; Salary Band)
+      </div>
+    </div>
+    <span class="badge badge-info">10th CSL: {{CUSP10_SUB_LORD}} ({{CUSP10_SIGN}})</span>
+  </div>
+
+  <div class="profile-grid-4">
+    <div class="profile-tile">
+      <div class="profile-tile-label">Type of Job / Industry</div>
+      <div class="profile-tile-value">{{JOB_TYPE}}</div>
+      <div class="profile-tile-meta">Supporting: {{JOB_SECONDARY_TYPE}}</div>
+    </div>
+
+    <div class="profile-tile">
+      <div class="profile-tile-label">Role / Function</div>
+      <div class="profile-tile-value">{{JOB_ROLE}}</div>
+      <div class="profile-tile-meta">Houses: [{{JOB_HOUSES}}] • 6th CSL: {{CUSP6_SUB_LORD}}</div>
+    </div>
+
+    <div class="profile-tile">
+      <div class="profile-tile-label">Where (City / Country)</div>
+      <div class="profile-tile-value">{{JOB_LOCATION_SCOPE}}</div>
+      <div class="profile-tile-meta">{{JOB_DIRECTION}} — {{JOB_LOCATION_DETAIL}}</div>
+    </div>
+
+    <div class="profile-tile">
+      <div class="profile-tile-label">Salary Range / Tier</div>
+      <div class="profile-tile-value">{{JOB_SALARY_TIER}}</div>
+      <div class="profile-tile-meta">{{JOB_SALARY_RANGE}}</div>
+    </div>
+  </div>
+</section>
+
+=== FILE: templates/partials/kpi_summary.html ===
+<!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Top Peak Strength</div>
+        <div class="kpi-value" id="kpiPeakPct">0%</div>
+        <div class="kpi-sub" id="kpiPeakSub">0 pts — Highest relative confluence score</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Favorable Outlook Topics</div>
+        <div class="kpi-value" id="kpiFavTopics">0 / 0</div>
+        <div class="kpi-sub">Multi-year topic summary</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Target vs Negative Houses</div>
+        <div class="kpi-value" id="kpiTargetHouses">—</div>
+        <div class="kpi-sub" id="kpiNegHouses">Negative houses: —</div>
+      </div>
+    </div>
+
+    
+
+
+
+=== FILE: templates/partials/outlook_and_yearly.html ===
+<!-- Multi-Year Multi-Topic Outlook -->
+<section class="card" id="sec-outlook">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="outlookTitle">Multi-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
+      <div class="card-sub" id="outlookSub">Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
+    </div>
+    <div class="filter-bar">
+      <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
+      <button type="button" class="filter-btn active" data-filter="all">All</button>
+      <button type="button" class="filter-btn" data-filter="positive">Positive</button>
+      <button type="button" class="filter-btn" data-filter="mixed">Mixed</button>
+      <button type="button" class="filter-btn" data-filter="negative">Caution</button>
+    </div>
+  </div>
+  <div class="outlook-grid" id="outlookGrid"></div>
+</section>
+
+<!-- Year-Wise Body-Part Sensitivity Caution Watchlist (Between Multi-Year Outlook & Yearly Summary) -->
+<section id="sec-body-watchlist" class="profile-section-card" style="display: none;">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="body-watch-section-title">Body-Part Sensitivity — Caution Watchlist</div>
+      <div class="card-sub">Year-wise KP anatomical emphasis tiers across your outlook horizon (High / Moderate / Mild)</div>
+    </div>
+    <div id="body-watch-filter-pills" class="filter-bar"></div>
+  </div>
+  <div id="body-watch-yearly-grid" class="profile-grid-3"></div>
+  <div id="body-watch-disclaimer" class="watch-disclaimer" style="margin-top: 12px;"></div>
+</section>
+
+<!-- Yearly Summary -->
+<section class="card" id="sec-yearly-summary">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="yearly-summary-title">Yearly Summary</div>
+      <div class="card-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
+    </div>
+    <div id="yearly-filter-pills" class="filter-bar"></div>
+  </div>
+  <div id="yearly-summary-grid" class="profile-grid-3"></div>
+</section>
+
+
+=== FILE: templates/partials/partner_profile.html ===
+<section class="card" id="partner-profile-section" style="margin: 18px 0; border-left: 4px solid #f59e0b;">
+  <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+    <div>
+      <h2 style="margin:0; font-size:1.05rem;">💍 Partner Origin &amp; Career Profile</h2>
+      <p class="sub" style="margin:2px 0 0; font-size:0.8rem; opacity:0.75;">7th Cusp Blueprint &amp; Rotated Partner Career Indicators</p>
+    </div>
+    <span class="badge" style="background:rgba(245,158,11,0.15); color:#fbbf24; border:1px solid rgba(245,158,11,0.4); padding:4px 10px; border-radius:999px; font-size:0.78rem; font-weight:600;">
+      7th Cusp: {{CUSP7_SIGN}} ({{CUSP7_DEG}}°) • Star: {{STAR_LORD}} • Sub: {{SUB_LORD}}
+    </span>
+  </div>
+  <div style="display:grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap:12px;">
+    <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:12px;">
+      <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; opacity:0.7;">🌍 Domestic vs. International</div>
+      <div style="font-weight:700; font-size:0.95rem; margin:6px 0;">{{ORIGIN_SCOPE}}</div>
+      <div style="font-size:0.82rem; opacity:0.85; line-height:1.45;">{{ORIGIN_DETAIL}}</div>
+    </div>
+    <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:12px;">
+      <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; opacity:0.7;">🧭 Region Direction &amp; Meeting Channel</div>
+      <div style="font-weight:700; font-size:0.95rem; margin:6px 0;">Direction: {{DIRECTION}}</div>
+      <div style="font-size:0.82rem; opacity:0.85; line-height:1.45;">
+        <strong>Likely Meeting:</strong> {{MEETING_CHANNEL}}<br>
+        <strong>Active 7th Houses:</strong> [{{SIGNIFIES_HOUSES}}]
+      </div>
+    </div>
+    <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:12px;">
+      <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; opacity:0.7;">💼 Partner Career: Job vs. Business</div>
+      <div style="font-weight:700; font-size:0.95rem; margin:6px 0;">{{WORK_MODE}}</div>
+      <div style="font-size:0.82rem; opacity:0.85; line-height:1.45;">{{CAREER_RATIONALE}}</div>
+    </div>
+    <div style="background:rgba(255,255,255,0.03); border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:12px;">
+      <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; opacity:0.7;">🏢 Likely Industries &amp; Domains</div>
+      <div style="font-size:0.82rem; opacity:0.9; margin-top:6px; line-height:1.45;">
+        <div><strong>Primary ({{SUB_LORD}}):</strong> {{PRIMARY_INDUSTRY}}</div>
+        <div style="margin-top:4px;"><strong>Secondary ({{STAR_LORD}}):</strong> {{SECONDARY_INDUSTRY}}</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+
+=== FILE: templates/partials/scripts.html ===
+<script>
+    const DATA = /*__KP_DATA__*/ null;
+
+    let cleanOnly = false;
+    let peakSortKey = "peak_score";
+    let peakSortAsc = false;
+    let outlookFilter = "all";
+    let currentTheme = "dark";
+    let charts = {};
+
+    function getCssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function destroyChart(id) {
+      if (charts[id]) {
+        charts[id].destroy();
+        delete charts[id];
+      }
+    }
+
+    function applyTheme(theme) {
+      currentTheme = theme;
+      document.documentElement.setAttribute("data-theme", theme);
+      try { localStorage.setItem("jyotish_compass_theme_v2", theme); } catch (e) {}
+
+      const iconEl = document.getElementById("themeIcon");
+      const labelEl = document.getElementById("themeLabel");
+      const actionEl = document.getElementById("themeSwitchAction");
+
+      if (theme === "light") {
+        iconEl.textContent = "📜";
+        labelEl.textContent = "Clean Parchment";
+        actionEl.textContent = "Dark";
+      } else {
+        iconEl.textContent = "🧭";
+        labelEl.textContent = "Deep Teal & Brass";
+        actionEl.textContent = "Light";
+      }
+
+      if (DATA) {
+        renderDynamicSections(DATA);
+      }
+    }
+
+    function setupScrollSpy() {
+      const sections = [
+        "sec-dashboard",
+        "partner-profile-section",
+        "job-profile-section",
+        "education-profile-section",
+        "sec-peak-windows",
+        "sec-exact-dates",
+        "sec-timeline",
+        "sec-significators",
+        "sec-cusp-check",
+        "sec-outlook",
+        "sec-body-watchlist",
+        "sec-yearly-summary"
+      ];
+      const navLinks = document.querySelectorAll(".nav-link");
+
+      window.addEventListener("scroll", () => {
+        const scrollPos = window.scrollY + 140;
+        let activeId = "sec-dashboard";
+        for (const id of sections) {
+          const el = document.getElementById(id);
+          if (el && el.offsetTop <= scrollPos) {
+            activeId = id;
+          }
+        }
+        navLinks.forEach(link => {
+          link.classList.toggle("active", link.getAttribute("href") === `#${activeId}`);
+        });
+      }, { passive: true });
+    }
+
+    function initDashboard(data) {
+      try {
+        const saved = localStorage.getItem("jyotish_compass_theme_v2");
+        if (saved === "light" || saved === "dark") {
+          currentTheme = saved;
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+
+      const themeBtn = document.getElementById("themeToggleBtn");
+      themeBtn.addEventListener("click", () => {
+        applyTheme(currentTheme === "dark" ? "light" : "dark");
+      });
+      applyTheme(currentTheme);
+      setupScrollSpy();
+
+      if (!data) return;
+      const meta = data.meta || {};
+      const myo = data.multi_year_outlook || null;
+
+      // Sidebar & Header
+      document.getElementById("sideTopic").textContent = meta.topic || "—";
+      document.getElementById("sideWindow").textContent = `${meta.window_start || "—"} to ${meta.window_end || "—"}`;
+      document.getElementById("sideAyanamsa").textContent = `${meta.ayanamsa || "—"} (${meta.node_type || "—"})`;
+      document.getElementById("sideDepth").textContent = meta.depth_name || "—";
+
+      document.getElementById("dashHeading").textContent = `Name: ${meta.name || "Sample Chart"}`;
+      document.getElementById("topbarMeta").innerHTML = `
+        <span>Birth: <strong>${escapeHtml(meta.birth_datetime || "—")}</strong> (${meta.lat}, ${meta.lon})</span>
+      `;
+
+      // Nav counts
+      document.getElementById("navPeakCount").textContent = (data.peak_windows || []).length;
+      document.getElementById("navDateCount").textContent = (data.exact_dates || []).length;
+      document.getElementById("navTimelineCount").textContent = (data.timeline || []).length;
+      document.getElementById("navOutlookCount").textContent = myo && myo.topics ? myo.topics.length : 0;
+
+      // KPIs
+      const topWin = (data.peak_windows && data.peak_windows[0]) || null;
+      document.getElementById("kpiPeakPct").textContent = topWin ? `${topWin.peak_strength_pct}%` : "0%";
+      document.getElementById("kpiPeakSub").textContent = topWin
+        ? `${topWin.peak_score} pts — ${topWin.window}`
+        : "0 pts — Highest relative confluence score";
+
+      const favCount = myo && myo.topics
+        ? myo.topics.filter(t => t.verdict_tone === "positive").length
+        : 0;
+      const totalTopics = myo && myo.topics ? myo.topics.length : 0;
+      document.getElementById("kpiFavTopics").textContent = `${favCount} / ${totalTopics}`;
+
+      document.getElementById("kpiTargetHouses").textContent = `[${(meta.target_houses || []).join(", ")}]`;
+      document.getElementById("kpiNegHouses").textContent = `Negative houses: [${(meta.neg_houses || []).join(", ")}]`;
+
+      // Render Significators & Cusp Check (static)
+      renderSignificators(data);
+      renderCuspCheck(data);
+
+      // Render Topic-Specific Profile Cards (Marriage / Job / Education)
+      // renderJobProfile(data);
+      // renderEducationProfile(data);
+
+      // Render Filterable Sections
+      renderDynamicSections(data);
+      renderOutlookSection(myo);
+      renderYearlySummary(data.yearly_summary);
+      
+      renderBodyWatchlist(data.body_watchlist_yearly);
+
+      // Clean Only Toggle
+      document.getElementById("cleanOnlyToggle").addEventListener("change", (e) => {
+        cleanOnly = e.target.checked;
+        renderDynamicSections(data);
+      });
+
+      // Peak Table Sorting
+      document.querySelectorAll("th.sortable").forEach(th => {
+        th.addEventListener("click", () => {
+          const key = th.getAttribute("data-sort");
+          if (peakSortKey === key) {
+            peakSortAsc = !peakSortAsc;
+          } else {
+            peakSortKey = key;
+            peakSortAsc = key === "window";
+          }
+          renderDynamicSections(data);
+        });
+      });
+
+      // Outlook Filters
+      document.querySelectorAll("#sec-outlook .filter-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#sec-outlook .filter-btn").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          outlookFilter = btn.getAttribute("data-filter");
+          renderOutlookSection(myo);
+        });
+      });
+    }
+
+    function renderDynamicSections(data) {
+      let windows = [...(data.peak_windows || [])];
+      let exactDates = [...(data.exact_dates || [])];
+      let timeline = [...(data.timeline || [])];
+
+      if (cleanOnly) {
+        windows = windows.filter(w => !w.warn_flag);
+        exactDates = exactDates.filter(d => !d.warn_flag);
+        timeline = timeline.filter(t => !(t.warn_lords && t.warn_lords.length));
+      }
+
+      // Sort Peak Windows
+      windows.sort((a, b) => {
+        const va = a[peakSortKey];
+        const vb = b[peakSortKey];
+        if (typeof va === "number" && typeof vb === "number") {
+          return peakSortAsc ? va - vb : vb - va;
+        }
+        return peakSortAsc
+          ? String(va).localeCompare(String(vb))
+          : String(vb).localeCompare(String(va));
+      });
+
+      const chartLine = getCssVar("--chart-line");
+      const chartFill = getCssVar("--chart-fill");
+      const chartBar = getCssVar("--chart-bar");
+      const chartTimeline = getCssVar("--chart-timeline");
+      const chartGrid = getCssVar("--chart-grid");
+      const chartTick = getCssVar("--chart-tick");
+      const pointBorder = getCssVar("--surface");
+      const successColor = getCssVar("--success");
+      const dangerColor = getCssVar("--danger");
+      const warningColor = getCssVar("--warning");
+
+      // 1. Peak Trajectory Chart
+      if (typeof Chart !== "undefined") {
+        destroyChart("peakTrajectory");
+        const ctx1 = document.getElementById("peakTrajectoryChart").getContext("2d");
+        charts["peakTrajectory"] = new Chart(ctx1, {
+          type: "line",
+          data: {
+            labels: windows.map(w => w.window),
+            datasets: [{
+              label: "Peak Score (pts)",
+              data: windows.map(w => w.peak_score),
+              borderColor: chartLine,
+              backgroundColor: chartFill,
+              fill: true,
+              tension: 0.3,
+              pointRadius: 6,
+              pointHoverRadius: 8,
+              pointBackgroundColor: windows.map(w => w.warn_flag ? dangerColor : successColor),
+              pointBorderColor: pointBorder,
+              pointBorderWidth: 2,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  afterLabel: (ctx) => {
+                    const item = windows[ctx.dataIndex];
+                    return `Strength: ${item.peak_strength_pct}% | ${item.chain}`;
+                  }
+                }
+              }
+            },
+            scales: {
+              x: { ticks: { color: chartTick }, grid: { color: chartGrid } },
+              y: { beginAtZero: true, ticks: { color: chartTick }, grid: { color: chartGrid } }
+            }
+          }
+        });
+
+        // 2. Planet Strength Scores Chart
+        destroyChart("planetScore");
+        const pScores = (data.combined_summary && data.combined_summary.planet_scores) || {};
+        const pEntries = Object.entries(pScores).sort((a, b) => b[1] - a[1]);
+        const ctx2 = document.getElementById("planetScoreChart").getContext("2d");
+        charts["planetScore"] = new Chart(ctx2, {
+          type: "bar",
+          data: {
+            labels: pEntries.map(e => e[0]),
+            datasets: [{
+              label: "Significator Points",
+              data: pEntries.map(e => e[1]),
+              backgroundColor: chartBar,
+              borderRadius: 6,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { color: chartTick }, grid: { display: false } },
+              y: { beginAtZero: true, ticks: { color: chartTick }, grid: { color: chartGrid } }
+            }
+          }
+        });
+
+        // 3. Timeline Duration Chart
+        destroyChart("timelineDur");
+        const ctx3 = document.getElementById("timelineDurationChart").getContext("2d");
+        charts["timelineDur"] = new Chart(ctx3, {
+          type: "bar",
+          data: {
+            labels: timeline.map(t => t.chain_label),
+            datasets: [{
+              label: "Duration (Days)",
+              data: timeline.map(t => t.days),
+              backgroundColor: timeline.map(t => (t.warn_lords && t.warn_lords.length) ? warningColor : chartTimeline),
+              borderRadius: 5,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { color: chartTick, maxRotation: 35 }, grid: { display: false } },
+              y: { beginAtZero: true, ticks: { color: chartTick }, grid: { color: chartGrid } }
+            }
+          }
+        });
+      }
+
+      // Grouped Peak Windows Table
+      document.getElementById("peakWindowsBody").innerHTML = windows.map((w, idx) => `
+        <tr>
+          <td><strong>#${idx + 1}</strong></td>
+          <td><strong>${escapeHtml(w.window)}</strong></td>
+          <td>${w.days_count}d</td>
+          <td><strong>${w.peak_score}</strong> pts</td>
+          <td><span class="badge ${w.warn_flag ? "badge-delay" : "badge-yes"}">${w.peak_strength_pct}%</span></td>
+          <td><span class="card-sub">${escapeHtml(w.reasons)}</span></td>
+        </tr>
+      `).join("") || `<tr><td colspan="6" class="empty-msg">No peak windows match current filter.</td></tr>`;
+
+      // Exact Trigger Dates Table
+      document.getElementById("exactDatesBody").innerHTML = exactDates.map((d, idx) => `
+        <tr>
+          <td><strong>#${idx + 1}</strong></td>
+          <td><strong>${escapeHtml(d.date)}</strong> (${escapeHtml(d.weekday)})</td>
+          <td><strong>${d.score}</strong> pts</td>
+          <td><span class="badge ${d.warn_flag ? "badge-delay" : "badge-yes"}">${d.strength_pct}%</span></td>
+          <td><span class="card-sub">${escapeHtml(d.reasons)}</span></td>
+        </tr>
+      `).join("") || `<tr><td colspan="5" class="empty-msg">No exact trigger dates match current filter.</td></tr>`;
+
+      // Dasha Timeline Table
+      document.getElementById("timelineBody").innerHTML = timeline.map((t, idx) => {
+        const warnHtml = (t.warn_lords && t.warn_lords.length)
+          ? `<span class="badge badge-warn">WARN: ${escapeHtml(t.warn_lords.join(", "))}</span>`
+          : "";
+        return `
+          <tr>
+            <td><strong>#${idx + 1}</strong></td>
+            <td><strong>${escapeHtml(t.chain_label)}</strong></td>
+            <td>${escapeHtml(t.start)}</td>
+            <td>${escapeHtml(t.end)}</td>
+            <td>${t.days}d</td>
+            <td><span class="badge badge-yes">${escapeHtml(t.tag)}</span>${warnHtml}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="6" class="empty-msg">No Dasha periods match current filter.</td></tr>`;
+    }
+
+    function renderSignificators(data) {
+      const cs = data.combined_summary || {};
+      const scores = cs.planet_scores || {};
+      const levelDefs = [
+        { key: "A", label: "Level A — Star of Occupant (6.0 pts)" },
+        { key: "B", label: "Level B — House Occupant (4.5 pts)" },
+        { key: "C", label: "Level C — Star of Owner (1.5 pts)" },
+        { key: "D", label: "Level D — House Owner (1.0 pt)" },
+      ];
+
+      document.getElementById("combinedSummaryList").innerHTML = levelDefs.map(ld => {
+        const list = cs[ld.key] || [];
+        const chips = list.length
+          ? list.map(p => `<span class="planet-chip">${escapeHtml(p)} (${scores[p] ? scores[p].toFixed(1) : "0.0"})</span>`).join("")
+          : `<span class="card-sub">None</span>`;
+        return `
+          <div class="sig-row">
+            <div class="sig-level">${ld.label}</div>
+            <div class="sig-planets">${chips}</div>
+          </div>
+        `;
+      }).join("");
+
+      const hLevels = data.house_levels || {};
+      document.getElementById("perHouseList").innerHTML = Object.entries(hLevels).map(([h, lvls]) => {
+        const parts = ["A", "B", "C", "D"]
+          .filter(k => lvls[k] && lvls[k].length)
+          .map(k => `<span class="planet-chip">${k}: ${escapeHtml(lvls[k].join(", "))}</span>`)
+          .join("");
+        return `
+          <div class="sig-row">
+            <div class="sig-level">House ${escapeHtml(h)}</div>
+            <div class="sig-planets">${parts || `<span class="card-sub">None</span>`}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderCuspCheck(data) {
+      const checks = data.cusp_checks || [];
+      document.getElementById("cuspTableBody").innerHTML = checks.map(c => {
+        const badgeCls =
+          c.status === "yes" ? "badge-yes" :
+          c.status === "delay" ? "badge-delay" :
+          c.status === "no" ? "badge-no" : "badge-neutral";
+        const warnHtml = c.warn ? `<span class="badge badge-warn">12th/Neg</span>` : "";
+        return `
+          <tr>
+            <td><strong>Cusp ${c.cusp}</strong></td>
+            <td>${escapeHtml(c.sign)}</td>
+            <td><strong>${escapeHtml(c.sub_lord)}</strong></td>
+            <td>${escapeHtml(c.sub_lord_star)}</td>
+            <td>[${(c.signifies || []).join(", ")}]</td>
+            <td><span class="badge ${badgeCls}">${escapeHtml(c.verdict)}</span>${warnHtml}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="6" class="empty-msg">No cusp checks available.</td></tr>`;
+    }
+
+    function renderOutlookSection(myo) {
+      const sec = document.getElementById("sec-outlook");
+      if (!myo || !myo.topics || !myo.topics.length) {
+        sec.style.display = "none";
+        return;
+      }
+
+      document.getElementById("outlookTitle").textContent =
+        `${myo.years}-Year Multi-Topic Outlook (Positives & Negatives)`;
+      document.getElementById("outlookSub").textContent =
+        `Window: ${myo.start_date} to ${myo.end_date} • Dasha & Cusp Sub-Lord evaluation across all life topics`;
+      document.getElementById("outlookDepthBadge").textContent = `Dasha Depth: ${myo.depth_name}`;
+
+      const filtered = outlookFilter === "all"
+        ? myo.topics
+        : myo.topics.filter(t => t.verdict_tone === outlookFilter);
+
+      document.getElementById("outlookGrid").innerHTML = filtered.map(t => {
+        const badgeCls =
+          t.verdict_tone === "positive" ? "badge-yes" :
+          t.verdict_tone === "mixed" ? "badge-delay" : "badge-no";
+        const barColor =
+          t.verdict_tone === "positive" ? "var(--success)" :
+          t.verdict_tone === "mixed" ? "var(--warning)" : "var(--danger)";
+
+        const posItems = (t.positives || []).map(p => `<li>${escapeHtml(p)}</li>`).join("");
+        const negItems = (t.negatives || []).map(n => `<li>${escapeHtml(n)}</li>`).join("");
+
+        let bodyWatchHtml = "";
+        if (t.topic_key === "health" && t.body_vulnerabilities && Array.isArray(t.body_vulnerabilities.watchlist)) {
+          const wl = t.body_vulnerabilities.watchlist;
+          if (wl.length > 0) {
+            const rowsHtml = wl.map(w => {
+              let partsHtml = "";
+              if (Array.isArray(w.parts) && w.parts.length > 0) {
+                partsHtml = w.parts.map(pt => {
+                  const tierLower = (pt.tier || "mild").toLowerCase();
+                  const tierCls =
+                    tierLower === "high" ? "tier-high" :
+                    tierLower === "moderate" ? "tier-moderate" : "tier-mild";
+                  const ptsVal = typeof pt.points === "number" ? pt.points.toFixed(1) : pt.points;
+                  return `
+                    <span class="part-pill">
+                      <span>${escapeHtml(pt.part)}</span>
+                      <span class="tier-badge ${tierCls}">${escapeHtml(pt.tier)}</span>
+                      <span class="kp-pts">${escapeHtml(ptsVal)} pts</span>
+                    </span>
+                  `;
+                }).join("");
+              } else {
+                partsHtml = `<span class="part-pill">${escapeHtml(w.body_parts || "")}</span>`;
+              }
+
+              return `
+                <div class="watch-row">
+                  <div class="watch-span">${escapeHtml(w.span)}</div>
+                  <div class="watch-parts">${partsHtml}</div>
+                </div>
+              `;
+            }).join("");
+
+            bodyWatchHtml = `
+              <div class="body-watch-box">
+                <div class="body-watch-header">
+                  <span class="body-watch-title">Body-Part Sensitivity — Caution Watchlist</span>
+                  <span class="body-watch-badge">KP Significator Emphasis</span>
+                </div>
+                <div class="watch-list">${rowsHtml}</div>
+                <div class="watch-disclaimer">${escapeHtml(t.body_vulnerabilities.disclaimer || "")}</div>
+              </div>
+            `;
+          }
+        }
+
+        return `
+          <div class="topic-card">
+            <div class="topic-top">
+              <div>
+                <div class="topic-title">${escapeHtml(t.topic_label)}</div>
+                <div class="topic-houses">Cusps: (${(t.cusps || []).join(", ")}) • Target: [${(t.target_houses || []).join(", ")}] • Neg: [${(t.neg_houses || []).join(", ")}]</div>
+              </div>
+              <span class="badge ${badgeCls}">${escapeHtml(t.verdict)}</span>
+            </div>
+
+            <div class="score-bar-wrap">
+              <div class="score-meta">
+                <span>Net Outlook Score: ${t.outlook_score}/100</span>
+                <span>Fav: ${t.favorable_pct}% • Caution: ${t.caution_pct}%</span>
+              </div>
+              <div class="score-track">
+                <div class="score-fill" style="width: ${t.outlook_score}%; background: ${barColor};"></div>
+              </div>
+            </div>
+
+            <div class="pos-neg-block">
+              <div class="pn-box pos">
+                <div class="pn-heading">Positives &amp; Opportunities</div>
+                <ul>${posItems}</ul>
+              </div>
+              <div class="pn-box neg">
+                <div class="pn-heading">Negatives &amp; Cautions</div>
+                <ul>${negItems}</ul>
+              </div>
+            </div>
+
+            ${bodyWatchHtml}
+          </div>
+        `;
+      }).join("") || `<div class="empty-msg">No topics match this filter.</div>`;
+    }
+
+    function renderYearlySummary(ys) {
+      const sec = document.getElementById("sec-yearly-summary");
+      if (!ys || !ys.entries || !ys.entries.length) {
+        if (sec) sec.style.display = "none";
+        return;
+      }
+
+      document.getElementById("nav-badge-yearly").textContent = `${ys.years}Y`;
+      document.getElementById("yearly-summary-title").textContent =
+        `${ys.years}-Year Summary (${ys.start_year}–${ys.end_year})`;
+
+      const pillsEl = document.getElementById("yearly-filter-pills");
+      const gridEl = document.getElementById("yearly-summary-grid");
+      let activeYear = "ALL";
+
+      function drawCards() {
+        const filtered = activeYear === "ALL"
+          ? ys.entries
+          : ys.entries.filter(e => String(e.year) === String(activeYear));
+
+        gridEl.innerHTML = filtered.map(item => `
+          <div style="border:1px solid var(--border); border-radius:12px; padding:16px; background:var(--surface-alt, rgba(255,255,255,0.02));">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--border);">
+              <span style="font-size:1.1rem; font-weight:700; color:var(--accent);">${item.year}</span>
+              <span style="font-size:0.82rem; opacity:0.85; font-weight:500;">${item.theme}</span>
+            </div>
+            <div style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.08); border-left:3px solid #10b981;">
+              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#10b981; margin-bottom:6px;">Positives</div>
+              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                ${item.positives.map(p => `<li style="margin-bottom:4px;"><strong>${p.date_range}:</strong> ${p.description}</li>`).join("")}
+              </ul>
+            </div>
+            <div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444;">
+              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#ef4444; margin-bottom:6px;">Negatives & Cautions</div>
+              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                ${item.negatives.map(n => `<li style="margin-bottom:4px;"><strong>${n.date_range}:</strong> ${n.description}</li>`).join("")}
+              </ul>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      const yearsList = ["ALL", ...ys.entries.map(e => String(e.year))];
+      pillsEl.innerHTML = yearsList.map(yr => `
+        <button class="pill-btn" data-yr="${yr}" style="padding:4px 10px; border-radius:999px; border:1px solid var(--border); cursor:pointer; font-size:0.78rem; background:${yr === "ALL" ? "var(--accent)" : "transparent"}; color:${yr === "ALL" ? "#0b0f19" : "inherit"}; font-weight:600;">
+          ${yr === "ALL" ? "All Years" : yr}
+        </button>
+      `).join("");
+
+      pillsEl.querySelectorAll(".pill-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeYear = btn.dataset.yr;
+          pillsEl.querySelectorAll(".pill-btn").forEach(b => {
+            const isAct = b.dataset.yr === activeYear;
+            b.style.background = isAct ? "var(--accent)" : "transparent";
+            b.style.color = isAct ? "#0b0f19" : "inherit";
+          });
+          drawCards();
+        });
+      });
+
+      drawCards();
+    }
+
+  function renderBodyWatchlist(bw) {
+      const sec = document.getElementById("sec-body-watchlist");
+      if (!sec) return;
+      if (!bw || !Array.isArray(bw.entries) || !bw.entries.length) {
+        sec.style.display = "none";
+        return;
+      }
+
+      sec.style.display = "block";
+      document.getElementById("body-watch-section-title").textContent =
+        `Body-Part Sensitivity — Caution Watchlist (${bw.start_year}–${bw.end_year})`;
+      document.getElementById("body-watch-disclaimer").textContent = bw.disclaimer || "";
+
+      const pillsEl = document.getElementById("body-watch-filter-pills");
+      const gridEl = document.getElementById("body-watch-yearly-grid");
+      let activeYear = "ALL";
+
+      function drawWatchCards() {
+        const filtered = activeYear === "ALL"
+          ? bw.entries
+          : bw.entries.filter(e => String(e.year) === String(activeYear));
+
+        gridEl.innerHTML = filtered.map(bucket => {
+          const topTierLower = (bucket.highest_tier || "mild").toLowerCase();
+          const topBadgeCls =
+            topTierLower === "high" ? "tier-high" :
+            topTierLower === "moderate" ? "tier-moderate" : "tier-mild";
+
+          const rowsHtml = (bucket.entries || []).map(w => {
+            const partsHtml = (w.parts || []).map(pt => {
+              const tLower = (pt.tier || "mild").toLowerCase();
+              const tCls =
+                tLower === "high" ? "tier-high" :
+                tLower === "moderate" ? "tier-moderate" : "tier-mild";
+              const ptsVal = typeof pt.points === "number" ? pt.points.toFixed(1) : pt.points;
+              return `
+                <span class="part-pill">
+                  <span>${escapeHtml(pt.part)}</span>
+                  <span class="tier-badge ${tCls}">${escapeHtml(pt.tier)}</span>
+                  <span class="kp-pts">${escapeHtml(ptsVal)} pts</span>
+                </span>
+              `;
+            }).join("");
+
+            return `
+              <div class="watch-row">
+                <div class="watch-span">${escapeHtml(w.span)}</div>
+                <div class="watch-parts">${partsHtml}</div>
+              </div>
+            `;
+          }).join("");
+
+          return `
+            <div class="profile-tile">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-size:1.05rem; font-weight:700; color:var(--accent);">${escapeHtml(bucket.year)}</span>
+                <span class="tier-badge ${topBadgeCls}">${escapeHtml(bucket.highest_tier)} Peak</span>
+              </div>
+              <div class="watch-list">${rowsHtml}</div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      const yearsList = ["ALL", ...bw.entries.map(e => String(e.year))];
+      pillsEl.innerHTML = yearsList.map(yr => `
+        <button type="button" class="filter-btn ${yr === "ALL" ? "active" : ""}" data-bw-yr="${escapeHtml(yr)}">
+          ${yr === "ALL" ? "All Years" : escapeHtml(yr)}
+        </button>
+      `).join("");
+
+      pillsEl.querySelectorAll("[data-bw-yr]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeYear = btn.dataset.bwYr;
+          pillsEl.querySelectorAll("[data-bw-yr]").forEach(b => {
+            b.classList.toggle("active", b.dataset.bwYr === activeYear);
+          });
+          drawWatchCards();
+        });
+      });
+
+      drawWatchCards();
+    }
+
+    initDashboard(DATA);
+  
+document.addEventListener("click", function(e) {
+  const a = e.target.closest(
+    'a[href="#partner-profile-section"], a[href="#job-profile-section"], a[href="#education-profile-section"]'
+  );
+  if (!a) return;
+  const targetId = a.getAttribute("href").slice(1);
+  const target = document.getElementById(targetId);
+  if (target) {
+    e.preventDefault();
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.querySelectorAll(".nav-link").forEach(el => el.classList.remove("active"));
+    a.classList.add("active");
+  }
+});
+</script>
+
+
+=== FILE: templates/partials/sidebar.html ===
+<aside class="sidebar">
+    <div>
+      <div class="brand">
+        <div class="brand-logo" aria-label="Astrology Icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="4"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Jyotish Compass</div>
+          <div class="brand-sub">Celestial Timing &amp; Insights</div>
+        </div>
+      </div>
+
+      <!-- Dual-Theme Switcher Button (Option 3 Dark / Option 4 Light) -->
+      <button type="button" class="theme-switch-btn" id="themeToggleBtn" aria-label="Switch color theme">
+        <span class="theme-switch-left">
+          <span id="themeIcon">🧭</span>
+          <span id="themeLabel">Deep Teal &amp; Brass</span>
+        </span>
+        <span class="theme-pill-tag" id="themeSwitchAction">Light</span>
+      </button>
+
+      <nav class="nav-list">
+        <a class="nav-link active" href="#sec-dashboard">
+          <span>Dashboard</span>
+        </a>
+        <!-- <a class="nav-link" href="#job-profile-section" id="nav-job-profile" style="display: none;">
+          <span>Job &amp; Role Profile</span>
+        </a>
+        <a class="nav-link" href="#education-profile-section" id="nav-education-profile" style="display: none;">
+          <span>Education Profile</span>
+        </a> -->
+        <a class="nav-link" href="#sec-peak-windows">
+          <span>Peak Windows</span>
+          <span class="nav-count" id="navPeakCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-exact-dates">
+          <span>Exact Dates</span>
+          <span class="nav-count" id="navDateCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-timeline">
+          <span>Dasha Timeline</span>
+          <span class="nav-count" id="navTimelineCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-significators">
+          <span>Significators</span>
+        </a>
+        <a class="nav-link" href="#sec-cusp-check">
+          <span>Cusp Check &amp; Meta</span>
+        </a>
+        <a class="nav-link" href="#sec-outlook">
+          <span>Multi-Year Outlook</span>
+          <span class="nav-count" id="navOutlookCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-yearly-summary">
+          <span>Yearly Summary</span>
+          <span class="nav-count" id="nav-badge-yearly">5Y</span>
+        </a>
+      </nav>
+    </div>
+
+    <div class="sidebar-bottom">
+      <div class="sidebar-dash-header">
+        <h1 id="dashHeading">Name: Sample Chart</h1>
+        <div class="sidebar-dash-meta" id="topbarMeta">
+          <span>Birth: <strong>—</strong></span>
+        </div>
+      </div>
+
+      <div class="sidebar-meta">
+        <div class="sidebar-meta-row"><span>TOPIC:</span> <strong id="sideTopic">—</strong></div>
+        <div class="sidebar-meta-row"><span>Window:</span> <strong id="sideWindow">—</strong></div>
+        <div class="sidebar-meta-row"><span>Ayanamsa:</span> <strong id="sideAyanamsa">—</strong></div>
+        <div class="sidebar-meta-row"><span>Depth:</span> <strong id="sideDepth">—</strong></div>
+      </div>
+    </div>
+  </aside>
+
+
+=== FILE: templates/theme.css ===
+/* Option 3: Deep Teal & Astral Brass (Default Dark Theme) */
+    :root, [data-theme="dark"] {
+      --bg: #081216;
+      --sidebar: #0b181e;
+      --surface: #0e1d24;
+      --surface-alt: #132730;
+      --surface-hover: #18323e;
+      --border: #1b3540;
+      --border-light: #274a59;
+      --text: #eef6f7;
+      --text-muted: #93b0b8;
+      --accent: #2dd4bf;
+      --accent-secondary: #f59e0b;
+      --accent-glow: rgba(45, 212, 191, 0.14);
+      --accent-border: rgba(45, 212, 191, 0.40);
+      --kpi-bar: linear-gradient(90deg, #2dd4bf, #f59e0b);
+      --logo-bg: linear-gradient(135deg, #0d9488, #f59e0b);
+      --logo-shadow: 0 0 18px rgba(45, 212, 191, 0.35);
+      --chart-line: #2dd4bf;
+      --chart-fill: rgba(45, 212, 191, 0.14);
+      --chart-bar: #2dd4bf;
+      --chart-timeline: #f59e0b;
+      --chart-grid: #162c36;
+      --chart-tick: #93b0b8;
+      --success: #34d399;
+      --success-bg: rgba(52, 211, 153, 0.14);
+      --warning: #f59e0b;
+      --warning-bg: rgba(245, 158, 11, 0.14);
+      --danger: #fb7185;
+      --danger-bg: rgba(251, 113, 133, 0.14);
+      --info: #38bdf8;
+      --info-bg: rgba(56, 189, 248, 0.14);
+      --chip-text: #5eead4;
+      --watch-bg: rgba(245, 158, 11, 0.08);
+      --watch-border: rgba(245, 158, 11, 0.30);
+      --watch-title: #fbbf24;
+      --watch-span: #fde68a;
+      --radius: 12px;
+      --shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+      --serif: Georgia, "Times New Roman", serif;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+
+    /* Option 4: Clean Parchment & Ink (Light Theme) */
+    [data-theme="light"] {
+      --bg: #f8f6f1;
+      --sidebar: #f1ede4;
+      --surface: #ffffff;
+      --surface-alt: #f6f3ec;
+      --surface-hover: #efeae0;
+      --border: #e2ddd2;
+      --border-light: #cfc8b8;
+      --text: #1c2434;
+      --text-muted: #5a6578;
+      --accent: #1e3a8a;
+      --accent-secondary: #b45309;
+      --accent-glow: rgba(30, 58, 138, 0.09);
+      --accent-border: rgba(30, 58, 138, 0.35);
+      --kpi-bar: linear-gradient(90deg, #1e3a8a, #b45309);
+      --logo-bg: linear-gradient(135deg, #1e3a8a, #b45309);
+      --logo-shadow: 0 4px 12px rgba(30, 58, 138, 0.22);
+      --chart-line: #1e3a8a;
+      --chart-fill: rgba(30, 58, 138, 0.10);
+      --chart-bar: #1e3a8a;
+      --chart-timeline: #b45309;
+      --chart-grid: #e8e3d9;
+      --chart-tick: #5a6578;
+      --success: #15803d;
+      --success-bg: rgba(21, 128, 61, 0.11);
+      --warning: #b45309;
+      --warning-bg: rgba(180, 83, 9, 0.11);
+      --danger: #b91c1c;
+      --danger-bg: rgba(185, 28, 28, 0.10);
+      --info: #1d4ed8;
+      --info-bg: rgba(29, 78, 216, 0.10);
+      --chip-text: #1e3a8a;
+      --watch-bg: rgba(180, 83, 9, 0.06);
+      --watch-border: rgba(180, 83, 9, 0.28);
+      --watch-title: #92400e;
+      --watch-span: #78350f;
+      --shadow: 0 3px 14px rgba(28, 36, 52, 0.06);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      font-variant-numeric: tabular-nums;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      display: flex;
+      min-height: 100vh;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--border-light); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+    /* Left Sidebar */
+    .sidebar {
+      width: 264px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      z-index: 20;
+      overflow-y: auto;
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 4px 6px 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--logo-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      box-shadow: var(--logo-shadow);
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-family: var(--serif);
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text);
+    }
+    .brand-sub { font-size: 0.73rem; color: var(--text-muted); }
+
+    /* Theme Switcher Button in Sidebar */
+    .theme-switch-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      margin-bottom: 14px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--accent-border);
+      color: var(--text);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .theme-switch-btn:hover {
+      background: var(--accent-glow);
+      border-color: var(--accent);
+    }
+    .theme-switch-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .theme-pill-tag {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-glow);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+    }
+
+    .nav-list { display: flex; flex-direction: column; gap: 4px; }
+    .nav-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-decoration: none;
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border-left: 3px solid transparent;
+      transition: all 0.15s ease;
+    }
+    .nav-link:hover, .nav-link.active {
+      background: var(--accent-glow);
+      color: var(--text);
+      border-left-color: var(--accent);
+    }
+    .nav-count {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--accent);
+      border: 1px solid var(--border-light);
+    }
+
+    .sidebar-bottom {
+      margin-top: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sidebar-dash-header {
+      padding: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .sidebar-dash-header h1 {
+      font-family: var(--serif);
+      font-size: 1.02rem;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.3;
+    }
+    .sidebar-dash-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 6px;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+    .sidebar-dash-meta span strong { color: var(--text); }
+
+    .sidebar-meta {
+      padding: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 0.76rem;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sidebar-meta-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      color: var(--text-muted);
+    }
+    .sidebar-meta-row strong {
+      color: var(--text);
+      text-align: right;
+    }
+
+    /* Main Content Area */
+    .main {
+      margin-left: 264px;
+      flex: 1;
+      padding: 24px 28px;
+      max-width: calc(100vw - 264px);
+    }
+
+    .toggle-clean {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-light);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.15s ease;
+    }
+    .toggle-clean:hover { border-color: var(--accent); }
+    .toggle-clean input { accent-color: var(--accent); width: 14px; height: 14px; cursor: pointer; }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: var(--kpi-bar);
+    }
+    .kpi-label {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      font-weight: 700;
+    }
+    .kpi-value {
+      font-size: 1.65rem;
+      font-weight: 800;
+      margin-top: 6px;
+      color: var(--accent);
+    }
+    .kpi-sub { font-size: 0.8rem; color: var(--text-muted); margin-top: 4px; }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 24px;
+      margin-bottom: 20px;
+      box-shadow: var(--shadow);
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .card-title {
+      font-family: var(--serif);
+      font-size: 1.12rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .card-sub { font-size: 0.8rem; color: var(--text-muted); margin-top: 2px; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; max-height: 540px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td {
+      text-align: left;
+      padding: 11px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      background: var(--surface-alt);
+      color: var(--text-muted);
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    th.sortable { cursor: pointer; user-select: none; }
+    th.sortable:hover { color: var(--accent); }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: var(--surface-hover); }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .badge-yes { background: var(--success-bg); color: var(--success); border: 1px solid rgba(52, 211, 153, 0.32); }
+    .badge-delay { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(245, 158, 11, 0.32); }
+    .badge-no { background: var(--danger-bg); color: var(--danger); border: 1px solid rgba(251, 113, 133, 0.32); }
+    .badge-neutral { background: var(--surface-alt); color: var(--text-muted); border: 1px solid var(--border-light); }
+    .badge-warn { background: var(--danger-bg); color: var(--danger); border: 1px solid rgba(251, 113, 133, 0.32); margin-left: 6px; }
+    .badge-info { background: var(--info-bg); color: var(--info); border: 1px solid rgba(56, 189, 248, 0.32); }
+
+    /* Significators */
+    .sig-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      margin-bottom: 8px;
+      gap: 12px;
+    }
+    .sig-row:last-child { margin-bottom: 0; }
+    .sig-level { font-weight: 700; font-size: 0.84rem; color: var(--text); }
+    .sig-planets { display: flex; flex-wrap: wrap; gap: 6px; }
+    .planet-chip {
+      background: var(--surface);
+      border: 1px solid var(--accent-border);
+      color: var(--chip-text);
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    /* Multi-Year Multi-Topic Outlook (Bottom) */
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .filter-btn {
+      border: 1px solid var(--border-light);
+      background: var(--surface-alt);
+      color: var(--text-muted);
+      font-size: 0.79rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .filter-btn:hover { color: var(--text); border-color: var(--accent); }
+    .filter-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    [data-theme="dark"] .filter-btn.active {
+      color: #081216;
+      font-weight: 700;
+    }
+
+    .outlook-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 18px;
+    }
+    .topic-card {
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius);
+      padding: 18px;
+      background: var(--surface-alt);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .topic-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .topic-title { font-family: var(--serif); font-size: 1.04rem; font-weight: 700; color: var(--text); }
+    .topic-houses { font-size: 0.76rem; color: var(--text-muted); margin-top: 2px; }
+
+    .score-bar-wrap { margin: 2px 0; }
+    .score-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 5px;
+    }
+    .score-track {
+      width: 100%;
+      height: 8px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .score-fill { height: 100%; border-radius: 999px; }
+
+    .pos-neg-block { display: flex; flex-direction: column; gap: 8px; font-size: 0.83rem; }
+    .pn-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+    }
+    .pn-box.pos { background: rgba(52, 211, 153, 0.08); border-color: rgba(52, 211, 153, 0.25); }
+    .pn-box.neg { background: rgba(251, 113, 133, 0.08); border-color: rgba(251, 113, 133, 0.25); }
+    .pn-heading {
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 5px;
+    }
+    .pn-box.pos .pn-heading { color: var(--success); }
+    .pn-box.neg .pn-heading { color: var(--danger); }
+    .pn-box ul { padding-left: 16px; display: flex; flex-direction: column; gap: 4px; color: var(--text); }
+
+    /* Body-Part Sensitivity Caution Watchlist with Emphasis Tiers & KP Points */
+    .body-watch-box {
+      background: var(--watch-bg);
+      border: 1px solid var(--watch-border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-top: 2px;
+    }
+    .body-watch-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .body-watch-title {
+      font-size: 0.76rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--watch-title);
+    }
+    .body-watch-badge {
+      font-size: 0.69rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--warning-bg);
+      color: var(--warning);
+      border: 1px solid var(--watch-border);
+    }
+    .watch-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .watch-row {
+      background: var(--surface);
+      border: 1px solid var(--border-light);
+      border-radius: 8px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .watch-span {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--watch-span);
+    }
+    .watch-parts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .part-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.77rem;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-light);
+      color: var(--text);
+    }
+    .tier-badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .tier-high {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid rgba(251, 113, 133, 0.35);
+    }
+    .tier-moderate {
+      background: var(--warning-bg);
+      color: var(--warning);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .tier-mild {
+      background: var(--info-bg);
+      color: var(--info);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .kp-pts {
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .watch-disclaimer {
+      font-size: 0.71rem;
+      color: var(--warning);
+      margin-top: 8px;
+      opacity: 0.88;
+    }
+
+    .chart-box { position: relative; height: 265px; width: 100%; }
+    .empty-msg { font-size: 0.85rem; color: var(--text-muted); padding: 10px 0; }
+
+    @media (max-width: 960px) {
+      .sidebar { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      body { flex-direction: column; }
+      .main { margin-left: 0; max-width: 100%; padding: 18px; }
+    }
+  
+/* === UI Polish Fixes === */
+.meta-row, .sidebar-meta .row, .profile-meta-row {
+  gap: 6px;
+}
+.meta-row span:last-child, .sidebar-meta .row span:last-child, .profile-meta-row span:last-child {
+  white-space: nowrap;
+  font-size: 0.72rem;
+  letter-spacing: -0.01em;
+}
+#sec-yearly .yr-head, #sec-yearly .year-header, #sec-yearly .card-top, .yr-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+#sec-yearly .yr-head > *:last-child,
+#sec-yearly .year-header > *:last-child,
+#sec-yearly .card-top > *:last-child,
+.yr-card-head > *:last-child {
+  text-align: right;
+  line-height: 1.3;
+  flex: 1;
+}
+
+
+/* === Exact Sidebar Window & Yearly Header Polish === */
+.sidebar .meta-grid div, .sidebar-meta div, .meta-item span:last-child, .kv-val {
+  white-space: nowrap !important;
+  font-size: 0.71rem !important;
+}
+.yr-header, .year-card-header, .yr-top {
+  align-items: flex-start !important;
+  gap: 10px !important;
+}
+.yr-theme, .year-theme {
+  text-align: right !important;
+  line-height: 1.25 !important;
+  max-width: 72% !important;
+}
+
+
+/* === Yearly Summary (2032 Long Title) Alignment & Font Fix === */
+#sec-yearly-summary .card > div:first-child,
+#sec-yearly-summary [class*="card"] > div:first-child {
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: flex-start !important;
+  gap: 12px !important;
+}
+#sec-yearly-summary .card > div:first-child > *:first-child,
+#sec-yearly-summary [class*="card"] > div:first-child > *:first-child {
+  flex-shrink: 0 !important;
+  line-height: 1.2 !important;
+}
+#sec-yearly-summary .card > div:first-child > *:last-child,
+#sec-yearly-summary [class*="card"] > div:first-child > *:last-child {
+  font-size: 0.76rem !important;
+  line-height: 1.3 !important;
+  text-align: right !important;
+  max-width: 74% !important;
+  word-break: break-word !important;
+}
+
+/* === Topic Profile Cards (Job & Education, matching Partner Profile) === */
+.profile-section-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow);
+  position: relative;
+  overflow: hidden;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.profile-section-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--kpi-bar);
+}
+.profile-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+.profile-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.profile-tile {
+  background: var(--surface-alt);
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.profile-tile-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.profile-tile-value {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.35;
+}
+.profile-tile-meta {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}

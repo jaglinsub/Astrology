@@ -1,3 +1,4 @@
+import re
 """
 kp_astro/topic_addons.py
 Topic-specific KP analyzers:
@@ -82,6 +83,42 @@ def analyze_health_body_vulnerabilities(
         "disclaimer": "KP astrological significator emphasis (High >= 6.0 pts, Moderate >= 3.0 pts, Mild < 3.0 pts); not a medical diagnosis.",
     }
 
+
+def group_body_watchlist_by_year(watchlist: list) -> dict:
+    """
+    Groups Body-Part Sensitivity Caution Watchlist entries by calendar year
+    for the standalone year-wise horizontal UI card.
+    """
+    by_year = {}
+    tier_rank = {"High": 3, "Moderate": 2, "Mild": 1}
+
+    for item in watchlist:
+        span = item.get("span", "")
+        years = sorted(set(re.findall(r"\b(20\d{2})\b", span)))
+        if not years:
+            years = ["General"]
+
+        # Determine highest emphasis tier in this row
+        row_parts = item.get("parts", [])
+        top_tier = max((p.get("tier", "Mild") for p in row_parts), key=lambda t: tier_rank.get(t, 0), default="Mild")
+
+        for yr in years:
+            bucket = by_year.setdefault(yr, {"year": yr, "highest_tier": "Mild", "entries": []})
+            if tier_rank.get(top_tier, 0) > tier_rank.get(bucket["highest_tier"], 0):
+                bucket["highest_tier"] = top_tier
+            bucket["entries"].append(item)
+
+    sorted_years = sorted(by_year.values(), key=lambda x: x["year"])
+    return {
+        "years": len(sorted_years),
+        "start_year": sorted_years[0]["year"] if sorted_years else "",
+        "end_year": sorted_years[-1]["year"] if sorted_years else "",
+        "entries": sorted_years,
+        "disclaimer": (
+            "KP astrological significator emphasis (High >= 6.0 pts, Moderate >= 3.0 pts, "
+            "Mild < 3.0 pts); not a medical diagnosis."
+        ),
+    }
 
 def analyze_marriage_partner_profile(
     planets: dict,

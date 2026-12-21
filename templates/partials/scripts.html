@@ -64,6 +64,7 @@
         "sec-significators",
         "sec-cusp-check",
         "sec-outlook",
+        "sec-body-watchlist",
         "sec-yearly-summary"
       ];
       const navLinks = document.querySelectorAll(".nav-link");
@@ -115,6 +116,38 @@
       `;
 
       // Nav counts
+            // Dynamic topic-prefixed labels for KPI, Peak Windows, Exact Dates & sidebar links
+      const rawTopic = (meta.topic || "").toString().trim();
+      const topicLabel = rawTopic
+        ? rawTopic
+            .toLowerCase()
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, ch => ch.toUpperCase())
+        : "";
+      if (topicLabel) {
+        // 1. KPI: Top Peak Strength
+        const kpiValEl = document.getElementById("kpiPeakPct");
+        if (kpiValEl && kpiValEl.parentElement) {
+          const kpiLbl = kpiValEl.parentElement.querySelector(".kpi-label");
+          if (kpiLbl) kpiLbl.textContent = `${topicLabel} — Top Peak Strength`;
+        }
+
+        // 2. Section title: Grouped Peak Windows
+        const peakSecTitle = document.querySelector("#sec-peak-windows .card-title");
+        if (peakSecTitle) peakSecTitle.textContent = `${topicLabel} — Grouped Peak Windows`;
+
+        // 3. Section title: Exact Trigger Dates
+        const dateSecTitle = document.querySelector("#sec-exact-dates .card-title");
+        if (dateSecTitle) dateSecTitle.textContent = `${topicLabel} — Exact Trigger Dates`;
+
+        // 4. Sidebar menu: Peak Windows
+        const peakNav = document.querySelector('.nav-link[href="#sec-peak-windows"] span:first-child');
+        if (peakNav) peakNav.textContent = `${topicLabel} — Peak Windows`;
+
+        // 5. Sidebar menu: Exact Dates
+        const dateNav = document.querySelector('.nav-link[href="#sec-exact-dates"] span:first-child');
+        if (dateNav) dateNav.textContent = `${topicLabel} — Exact Dates`;
+      }
       document.getElementById("navPeakCount").textContent = (data.peak_windows || []).length;
       document.getElementById("navDateCount").textContent = (data.exact_dates || []).length;
       document.getElementById("navTimelineCount").textContent = (data.timeline || []).length;
@@ -149,6 +182,8 @@
       renderOutlookSection(myo);
       renderYearlySummary(data.yearly_summary);
       
+      renderBodyWatchlist(data.body_watchlist_yearly);
+
       // Clean Only Toggle
       document.getElementById("cleanOnlyToggle").addEventListener("change", (e) => {
         cleanOnly = e.target.checked;
@@ -170,9 +205,9 @@
       });
 
       // Outlook Filters
-      document.querySelectorAll(".filter-btn").forEach(btn => {
+      document.querySelectorAll("#sec-outlook .filter-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-          document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+          document.querySelectorAll("#sec-outlook .filter-btn").forEach(b => b.classList.remove("active"));
           btn.classList.add("active");
           outlookFilter = btn.getAttribute("data-filter");
           renderOutlookSection(myo);
@@ -585,62 +620,88 @@
       drawCards();
     }
 
-  function renderJobProfile(data) {
-      const sec = document.getElementById("job-profile-section");
-      const nav = document.getElementById("nav-job-profile");
-      if (!sec || !data) return;
-
-      const meta = data.meta || {};
-      const jp = data.job_profile || (data.addons && data.addons.job_profile);
-      if (!jp || String(meta.topic || "").toUpperCase() !== "JOB") {
+  function renderBodyWatchlist(bw) {
+      const sec = document.getElementById("sec-body-watchlist");
+      if (!sec) return;
+      if (!bw || !Array.isArray(bw.entries) || !bw.entries.length) {
         sec.style.display = "none";
-        if (nav) nav.style.display = "none";
         return;
       }
 
       sec.style.display = "block";
-      if (nav) nav.style.display = "flex";
+      document.getElementById("body-watch-section-title").textContent =
+        `Body-Part Sensitivity — Caution Watchlist (${bw.start_year}–${bw.end_year})`;
+      document.getElementById("body-watch-disclaimer").textContent = bw.disclaimer || "";
 
-      document.getElementById("job-sublord-badge").textContent =
-        `10th CSL: ${jp.sub_lord || "—"} (${jp.cusp10_sign || "—"})`;
-      document.getElementById("job-type-val").textContent = jp.job_type || "—";
-      document.getElementById("job-secondary-meta").textContent =
-        `Supporting: ${jp.secondary_type || "—"}`;
-      document.getElementById("job-role-val").textContent = jp.role || "—";
-      document.getElementById("job-cusp-meta").textContent =
-        `Houses: [${(jp.signifies_houses || []).join(", ")}] | 6th CSL: ${jp.cusp6_sub_lord || "—"}`;
-      document.getElementById("job-location-val").textContent = jp.location_scope || "—";
-      document.getElementById("job-direction-meta").textContent = jp.direction || "—";
-      document.getElementById("job-salary-tier").textContent = jp.salary_tier || "—";
-      document.getElementById("job-salary-range").textContent = jp.salary_range || "—";
-    }
+      const pillsEl = document.getElementById("body-watch-filter-pills");
+      const gridEl = document.getElementById("body-watch-yearly-grid");
+      let activeYear = "ALL";
 
-    function renderEducationProfile(data) {
-      const sec = document.getElementById("education-profile-section");
-      const nav = document.getElementById("nav-education-profile");
-      if (!sec || !data) return;
+      function drawWatchCards() {
+        const filtered = activeYear === "ALL"
+          ? bw.entries
+          : bw.entries.filter(e => String(e.year) === String(activeYear));
 
-      const meta = data.meta || {};
-      const ep = data.education_profile || (data.addons && data.addons.education_profile);
-      if (!ep || String(meta.topic || "").toUpperCase() !== "EDUCATION") {
-        sec.style.display = "none";
-        if (nav) nav.style.display = "none";
-        return;
+        gridEl.innerHTML = filtered.map(bucket => {
+          const topTierLower = (bucket.highest_tier || "mild").toLowerCase();
+          const topBadgeCls =
+            topTierLower === "high" ? "tier-high" :
+            topTierLower === "moderate" ? "tier-moderate" : "tier-mild";
+
+          const rowsHtml = (bucket.entries || []).map(w => {
+            const partsHtml = (w.parts || []).map(pt => {
+              const tLower = (pt.tier || "mild").toLowerCase();
+              const tCls =
+                tLower === "high" ? "tier-high" :
+                tLower === "moderate" ? "tier-moderate" : "tier-mild";
+              const ptsVal = typeof pt.points === "number" ? pt.points.toFixed(1) : pt.points;
+              return `
+                <span class="part-pill">
+                  <span>${escapeHtml(pt.part)}</span>
+                  <span class="tier-badge ${tCls}">${escapeHtml(pt.tier)}</span>
+                  <span class="kp-pts">${escapeHtml(ptsVal)} pts</span>
+                </span>
+              `;
+            }).join("");
+
+            return `
+              <div class="watch-row">
+                <div class="watch-span">${escapeHtml(w.span)}</div>
+                <div class="watch-parts">${partsHtml}</div>
+              </div>
+            `;
+          }).join("");
+
+          return `
+            <div class="profile-tile">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-size:1.05rem; font-weight:700; color:var(--accent);">${escapeHtml(bucket.year)}</span>
+                <span class="tier-badge ${topBadgeCls}">${escapeHtml(bucket.highest_tier)} Peak</span>
+              </div>
+              <div class="watch-list">${rowsHtml}</div>
+            </div>
+          `;
+        }).join("");
       }
 
-      sec.style.display = "block";
-      if (nav) nav.style.display = "flex";
+      const yearsList = ["ALL", ...bw.entries.map(e => String(e.year))];
+      pillsEl.innerHTML = yearsList.map(yr => `
+        <button type="button" class="filter-btn ${yr === "ALL" ? "active" : ""}" data-bw-yr="${escapeHtml(yr)}">
+          ${yr === "ALL" ? "All Years" : escapeHtml(yr)}
+        </button>
+      `).join("");
 
-      document.getElementById("edu-sublord-badge").textContent =
-        `9th CSL: ${ep.sub_lord || "—"} (${ep.cusp9_sign || "—"})`;
-      document.getElementById("edu-domain-val").textContent = ep.primary_domain || "—";
-      document.getElementById("edu-secondary-meta").textContent =
-        `Supporting (4th CSL): ${ep.secondary_domain || "—"}`;
-      document.getElementById("edu-location-val").textContent = ep.location_scope || "—";
-      document.getElementById("edu-location-detail").textContent = ep.location_detail || "—";
-      document.getElementById("edu-direction-val").textContent = ep.direction || "—";
-      document.getElementById("edu-houses-meta").textContent =
-        `Houses: [${(ep.signifies_houses || []).join(", ")}]`;
+      pillsEl.querySelectorAll("[data-bw-yr]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeYear = btn.dataset.bwYr;
+          pillsEl.querySelectorAll("[data-bw-yr]").forEach(b => {
+            b.classList.toggle("active", b.dataset.bwYr === activeYear);
+          });
+          drawWatchCards();
+        });
+      });
+
+      drawWatchCards();
     }
 
     initDashboard(DATA);

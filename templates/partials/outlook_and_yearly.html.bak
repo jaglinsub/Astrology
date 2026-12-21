@@ -1,0 +1,42 @@
+<!-- Multi-Year Multi-Topic Outlook -->
+<section class="card" id="sec-outlook">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="outlookTitle">Multi-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
+      <div class="card-sub" id="outlookSub">Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
+    </div>
+    <div class="filter-bar">
+      <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
+      <button type="button" class="filter-btn active" data-filter="all">All</button>
+      <button type="button" class="filter-btn" data-filter="positive">Positive</button>
+      <button type="button" class="filter-btn" data-filter="mixed">Mixed</button>
+      <button type="button" class="filter-btn" data-filter="negative">Caution</button>
+    </div>
+  </div>
+  <div class="outlook-grid" id="outlookGrid"></div>
+</section>
+
+<!-- Year-Wise Body-Part Sensitivity Caution Watchlist (Between Multi-Year Outlook & Yearly Summary) -->
+<section id="sec-body-watchlist" class="profile-section-card" style="display: none;">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="body-watch-section-title">Body-Part Sensitivity — Caution Watchlist</div>
+      <div class="card-sub">Year-wise KP anatomical emphasis tiers across your outlook horizon (High / Moderate / Mild)</div>
+    </div>
+    <div id="body-watch-filter-pills" class="filter-bar"></div>
+  </div>
+  <div id="body-watch-yearly-grid" class="profile-grid-3"></div>
+  <div id="body-watch-disclaimer" class="watch-disclaimer" style="margin-top: 12px;"></div>
+</section>
+
+<!-- Yearly Summary -->
+<section class="card" id="sec-yearly-summary">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="yearly-summary-title">Yearly Summary</div>
+      <div class="card-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
+    </div>
+    <div id="yearly-filter-pills" class="filter-bar"></div>
+  </div>
+  <div id="yearly-summary-grid" class="profile-grid-3"></div>
+</section>

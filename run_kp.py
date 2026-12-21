@@ -2,13 +2,19 @@ import configparser, re
 from pathlib import Path
 
 def _resolve_output_html(cfg_path="kp_config.properties"):
+    prop_path = Path(cfg_path)
+    if not prop_path.is_absolute():
+        prop_path = Path(__file__).resolve().parent / prop_path
+
     c = configparser.ConfigParser()
-    c.read(cfg_path, encoding="utf-8")
+    c.read(prop_path, encoding="utf-8")
     raw = ""
-    if "birth" in c:
+    if "profile" in c:
+        raw = c["profile"].get("active_profile", "").strip()
+    if not raw and "birth" in c:
         raw = c["birth"].get("active_profile", "").strip() or c["birth"].get("name", "").strip()
     safe = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")
-    return f"kp_report_out_{safe}.html" if safe else _resolve_output_html()
+    return f"kp_report_out_{safe}.html" if safe else "kp_report_out.html"
 
 """
 run_kp.py

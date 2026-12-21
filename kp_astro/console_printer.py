@@ -3,7 +3,11 @@ kp_astro/console_printer.py
 Formats and prints the complete KP Astrology report to the terminal.
 """
 
-from .topic_addons import print_marriage_partner_console
+from .topic_addons import (
+    print_education_profile_console,
+    print_job_profile_console,
+    print_marriage_partner_console,
+)
 
 
 def print_console_report(data: dict) -> None:
@@ -20,11 +24,6 @@ def print_console_report(data: dict) -> None:
             f"-> Signifies: {c['signifies']} | {c['verdict']}{warn_str}"
         )
 
-    from kp_astro.topic_addons import (
-    print_education_profile_console,
-    print_job_profile_console,
-    print_marriage_partner_console,
-)
     print_marriage_partner_console(data)
     print_job_profile_console(data)
     print_education_profile_console(data)

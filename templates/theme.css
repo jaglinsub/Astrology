@@ -750,3 +750,7 @@
   color: var(--text-muted);
   line-height: 1.35;
 }
+/* Hide duplicate Body-Part Sensitivity box inside Health & Vitality card */
+#sec-outlook .body-watch-box {
+  display: none !important;
+}

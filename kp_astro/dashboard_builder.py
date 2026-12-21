@@ -131,6 +131,18 @@ def get_kp_report_data(cfg: dict) -> dict:
         cusp_eval=cusp_eval,
     )
 
+    # Extract Health Caution Watchlist from multi-year outlook and group by year
+    body_watchlist_yearly = None
+    if multi_year_outlook and multi_year_outlook.get("topics"):
+        for t in multi_year_outlook["topics"]:
+            if t.get("topic_key") == "health":
+                bv = t.get("body_vulnerabilities") or {}
+                wl = bv.get("watchlist") or []
+                if wl:
+                    from kp_astro.topic_addons import group_body_watchlist_by_year
+                    body_watchlist_yearly = group_body_watchlist_by_year(wl)
+                break
+
     yearly_summary = build_yearly_summary(
         birth_cfg=birth_cfg,
         engine_cfg=engine_cfg,
@@ -207,6 +219,7 @@ def get_kp_report_data(cfg: dict) -> dict:
         "partner_profile": partner_profile,
         "job_profile": job_profile,
         "education_profile": education_profile,
+        "body_watchlist_yearly": body_watchlist_yearly,
     }
 
 
