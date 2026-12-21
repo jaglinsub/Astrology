@@ -754,3 +754,49 @@
 #sec-outlook .body-watch-box {
   display: none !important;
 }
+
+/* === Collapsible Cards === */
+.card.is-collapsible > .card-header,
+.profile-section-card.is-collapsible > .card-header {
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.card.is-collapsible:not(.is-collapsed) > .card-header,
+.profile-section-card.is-collapsible:not(.is-collapsed) > .card-header {
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.collapse-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-left: 8px;
+  transition: transform 0.2s ease, background 0.15s ease;
+}
+.collapse-toggle-btn:hover {
+  background: var(--accent-glow);
+  border-color: var(--accent);
+}
+.is-collapsed .collapse-toggle-btn {
+  transform: rotate(-90deg);
+}
+.card-collapsible-body {
+  overflow: hidden;
+}
+.is-collapsed > .card-collapsible-body {
+  display: none !important;
+}
