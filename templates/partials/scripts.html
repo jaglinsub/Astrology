@@ -1,0 +1,594 @@
+<script>
+    const DATA = /*__KP_DATA__*/ null;
+
+    let cleanOnly = false;
+    let peakSortKey = "peak_score";
+    let peakSortAsc = false;
+    let outlookFilter = "all";
+    let currentTheme = "dark";
+    let charts = {};
+
+    function getCssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return "";
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function destroyChart(id) {
+      if (charts[id]) {
+        charts[id].destroy();
+        delete charts[id];
+      }
+    }
+
+    function applyTheme(theme) {
+      currentTheme = theme;
+      document.documentElement.setAttribute("data-theme", theme);
+      try { localStorage.setItem("jyotish_compass_theme_v2", theme); } catch (e) {}
+
+      const iconEl = document.getElementById("themeIcon");
+      const labelEl = document.getElementById("themeLabel");
+      const actionEl = document.getElementById("themeSwitchAction");
+
+      if (theme === "light") {
+        iconEl.textContent = "📜";
+        labelEl.textContent = "Clean Parchment";
+        actionEl.textContent = "Dark";
+      } else {
+        iconEl.textContent = "🧭";
+        labelEl.textContent = "Deep Teal & Brass";
+        actionEl.textContent = "Light";
+      }
+
+      if (DATA) {
+        renderDynamicSections(DATA);
+      }
+    }
+
+    function setupScrollSpy() {
+      const sections = [
+        "sec-dashboard",
+        "sec-peak-windows",
+        "sec-exact-dates",
+        "sec-timeline",
+        "sec-significators",
+        "sec-cusp-check",
+        "sec-outlook"
+      ];
+      const navLinks = document.querySelectorAll(".nav-link");
+
+      window.addEventListener("scroll", () => {
+        const scrollPos = window.scrollY + 140;
+        let activeId = "sec-dashboard";
+        for (const id of sections) {
+          const el = document.getElementById(id);
+          if (el && el.offsetTop <= scrollPos) {
+            activeId = id;
+          }
+        }
+        navLinks.forEach(link => {
+          link.classList.toggle("active", link.getAttribute("href") === `#${activeId}`);
+        });
+      }, { passive: true });
+    }
+
+    function initDashboard(data) {
+      try {
+        const saved = localStorage.getItem("jyotish_compass_theme_v2");
+        if (saved === "light" || saved === "dark") {
+          currentTheme = saved;
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (e) {}
+
+      const themeBtn = document.getElementById("themeToggleBtn");
+      themeBtn.addEventListener("click", () => {
+        applyTheme(currentTheme === "dark" ? "light" : "dark");
+      });
+      applyTheme(currentTheme);
+      setupScrollSpy();
+
+      if (!data) return;
+      const meta = data.meta || {};
+      const myo = data.multi_year_outlook || null;
+
+      // Sidebar & Header
+      document.getElementById("sideTopic").textContent = meta.topic || "—";
+      document.getElementById("sideWindow").textContent = `${meta.window_start || "—"} to ${meta.window_end || "—"}`;
+      document.getElementById("sideAyanamsa").textContent = `${meta.ayanamsa || "—"} (${meta.node_type || "—"})`;
+      document.getElementById("sideDepth").textContent = meta.depth_name || "—";
+
+      document.getElementById("dashHeading").textContent = `Name: ${meta.name || "Sample Chart"}`;
+      document.getElementById("topbarMeta").innerHTML = `
+        <span>Birth: <strong>${escapeHtml(meta.birth_datetime || "—")}</strong> (${meta.lat}, ${meta.lon})</span>
+      `;
+
+      // Nav counts
+      document.getElementById("navPeakCount").textContent = (data.peak_windows || []).length;
+      document.getElementById("navDateCount").textContent = (data.exact_dates || []).length;
+      document.getElementById("navTimelineCount").textContent = (data.timeline || []).length;
+      document.getElementById("navOutlookCount").textContent = myo && myo.topics ? myo.topics.length : 0;
+
+      // KPIs
+      const topWin = (data.peak_windows && data.peak_windows[0]) || null;
+      document.getElementById("kpiPeakPct").textContent = topWin ? `${topWin.peak_strength_pct}%` : "0%";
+      document.getElementById("kpiPeakSub").textContent = topWin
+        ? `${topWin.peak_score} pts — ${topWin.window}`
+        : "0 pts — Highest relative confluence score";
+
+      const favCount = myo && myo.topics
+        ? myo.topics.filter(t => t.verdict_tone === "positive").length
+        : 0;
+      const totalTopics = myo && myo.topics ? myo.topics.length : 0;
+      document.getElementById("kpiFavTopics").textContent = `${favCount} / ${totalTopics}`;
+
+      document.getElementById("kpiTargetHouses").textContent = `[${(meta.target_houses || []).join(", ")}]`;
+      document.getElementById("kpiNegHouses").textContent = `Negative houses: [${(meta.neg_houses || []).join(", ")}]`;
+
+      // Render Significators & Cusp Check (static)
+      renderSignificators(data);
+      renderCuspCheck(data);
+
+      // Render Filterable Sections
+      renderDynamicSections(data);
+      renderOutlookSection(myo);
+      renderYearlySummary(data.yearly_summary);
+      
+      // Clean Only Toggle
+      document.getElementById("cleanOnlyToggle").addEventListener("change", (e) => {
+        cleanOnly = e.target.checked;
+        renderDynamicSections(data);
+      });
+
+      // Peak Table Sorting
+      document.querySelectorAll("th.sortable").forEach(th => {
+        th.addEventListener("click", () => {
+          const key = th.getAttribute("data-sort");
+          if (peakSortKey === key) {
+            peakSortAsc = !peakSortAsc;
+          } else {
+            peakSortKey = key;
+            peakSortAsc = key === "window";
+          }
+          renderDynamicSections(data);
+        });
+      });
+
+      // Outlook Filters
+      document.querySelectorAll(".filter-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          outlookFilter = btn.getAttribute("data-filter");
+          renderOutlookSection(myo);
+        });
+      });
+    }
+
+    function renderDynamicSections(data) {
+      let windows = [...(data.peak_windows || [])];
+      let exactDates = [...(data.exact_dates || [])];
+      let timeline = [...(data.timeline || [])];
+
+      if (cleanOnly) {
+        windows = windows.filter(w => !w.warn_flag);
+        exactDates = exactDates.filter(d => !d.warn_flag);
+        timeline = timeline.filter(t => !(t.warn_lords && t.warn_lords.length));
+      }
+
+      // Sort Peak Windows
+      windows.sort((a, b) => {
+        const va = a[peakSortKey];
+        const vb = b[peakSortKey];
+        if (typeof va === "number" && typeof vb === "number") {
+          return peakSortAsc ? va - vb : vb - va;
+        }
+        return peakSortAsc
+          ? String(va).localeCompare(String(vb))
+          : String(vb).localeCompare(String(va));
+      });
+
+      const chartLine = getCssVar("--chart-line");
+      const chartFill = getCssVar("--chart-fill");
+      const chartBar = getCssVar("--chart-bar");
+      const chartTimeline = getCssVar("--chart-timeline");
+      const chartGrid = getCssVar("--chart-grid");
+      const chartTick = getCssVar("--chart-tick");
+      const pointBorder = getCssVar("--surface");
+      const successColor = getCssVar("--success");
+      const dangerColor = getCssVar("--danger");
+      const warningColor = getCssVar("--warning");
+
+      // 1. Peak Trajectory Chart
+      if (typeof Chart !== "undefined") {
+        destroyChart("peakTrajectory");
+        const ctx1 = document.getElementById("peakTrajectoryChart").getContext("2d");
+        charts["peakTrajectory"] = new Chart(ctx1, {
+          type: "line",
+          data: {
+            labels: windows.map(w => w.window),
+            datasets: [{
+              label: "Peak Score (pts)",
+              data: windows.map(w => w.peak_score),
+              borderColor: chartLine,
+              backgroundColor: chartFill,
+              fill: true,
+              tension: 0.3,
+              pointRadius: 6,
+              pointHoverRadius: 8,
+              pointBackgroundColor: windows.map(w => w.warn_flag ? dangerColor : successColor),
+              pointBorderColor: pointBorder,
+              pointBorderWidth: 2,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  afterLabel: (ctx) => {
+                    const item = windows[ctx.dataIndex];
+                    return `Strength: ${item.peak_strength_pct}% | ${item.chain}`;
+                  }
+                }
+              }
+            },
+            scales: {
+              x: { ticks: { color: chartTick }, grid: { color: chartGrid } },
+              y: { beginAtZero: true, ticks: { color: chartTick }, grid: { color: chartGrid } }
+            }
+          }
+        });
+
+        // 2. Planet Strength Scores Chart
+        destroyChart("planetScore");
+        const pScores = (data.combined_summary && data.combined_summary.planet_scores) || {};
+        const pEntries = Object.entries(pScores).sort((a, b) => b[1] - a[1]);
+        const ctx2 = document.getElementById("planetScoreChart").getContext("2d");
+        charts["planetScore"] = new Chart(ctx2, {
+          type: "bar",
+          data: {
+            labels: pEntries.map(e => e[0]),
+            datasets: [{
+              label: "Significator Points",
+              data: pEntries.map(e => e[1]),
+              backgroundColor: chartBar,
+              borderRadius: 6,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { color: chartTick }, grid: { display: false } },
+              y: { beginAtZero: true, ticks: { color: chartTick }, grid: { color: chartGrid } }
+            }
+          }
+        });
+
+        // 3. Timeline Duration Chart
+        destroyChart("timelineDur");
+        const ctx3 = document.getElementById("timelineDurationChart").getContext("2d");
+        charts["timelineDur"] = new Chart(ctx3, {
+          type: "bar",
+          data: {
+            labels: timeline.map(t => t.chain_label),
+            datasets: [{
+              label: "Duration (Days)",
+              data: timeline.map(t => t.days),
+              backgroundColor: timeline.map(t => (t.warn_lords && t.warn_lords.length) ? warningColor : chartTimeline),
+              borderRadius: 5,
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: {
+              x: { ticks: { color: chartTick, maxRotation: 35 }, grid: { display: false } },
+              y: { beginAtZero: true, ticks: { color: chartTick }, grid: { color: chartGrid } }
+            }
+          }
+        });
+      }
+
+      // Grouped Peak Windows Table
+      document.getElementById("peakWindowsBody").innerHTML = windows.map((w, idx) => `
+        <tr>
+          <td><strong>#${idx + 1}</strong></td>
+          <td><strong>${escapeHtml(w.window)}</strong></td>
+          <td>${w.days_count}d</td>
+          <td><strong>${w.peak_score}</strong> pts</td>
+          <td><span class="badge ${w.warn_flag ? "badge-delay" : "badge-yes"}">${w.peak_strength_pct}%</span></td>
+          <td><span class="card-sub">${escapeHtml(w.reasons)}</span></td>
+        </tr>
+      `).join("") || `<tr><td colspan="6" class="empty-msg">No peak windows match current filter.</td></tr>`;
+
+      // Exact Trigger Dates Table
+      document.getElementById("exactDatesBody").innerHTML = exactDates.map((d, idx) => `
+        <tr>
+          <td><strong>#${idx + 1}</strong></td>
+          <td><strong>${escapeHtml(d.date)}</strong> (${escapeHtml(d.weekday)})</td>
+          <td><strong>${d.score}</strong> pts</td>
+          <td><span class="badge ${d.warn_flag ? "badge-delay" : "badge-yes"}">${d.strength_pct}%</span></td>
+          <td><span class="card-sub">${escapeHtml(d.reasons)}</span></td>
+        </tr>
+      `).join("") || `<tr><td colspan="5" class="empty-msg">No exact trigger dates match current filter.</td></tr>`;
+
+      // Dasha Timeline Table
+      document.getElementById("timelineBody").innerHTML = timeline.map((t, idx) => {
+        const warnHtml = (t.warn_lords && t.warn_lords.length)
+          ? `<span class="badge badge-warn">WARN: ${escapeHtml(t.warn_lords.join(", "))}</span>`
+          : "";
+        return `
+          <tr>
+            <td><strong>#${idx + 1}</strong></td>
+            <td><strong>${escapeHtml(t.chain_label)}</strong></td>
+            <td>${escapeHtml(t.start)}</td>
+            <td>${escapeHtml(t.end)}</td>
+            <td>${t.days}d</td>
+            <td><span class="badge badge-yes">${escapeHtml(t.tag)}</span>${warnHtml}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="6" class="empty-msg">No Dasha periods match current filter.</td></tr>`;
+    }
+
+    function renderSignificators(data) {
+      const cs = data.combined_summary || {};
+      const scores = cs.planet_scores || {};
+      const levelDefs = [
+        { key: "A", label: "Level A — Star of Occupant (6.0 pts)" },
+        { key: "B", label: "Level B — House Occupant (4.5 pts)" },
+        { key: "C", label: "Level C — Star of Owner (1.5 pts)" },
+        { key: "D", label: "Level D — House Owner (1.0 pt)" },
+      ];
+
+      document.getElementById("combinedSummaryList").innerHTML = levelDefs.map(ld => {
+        const list = cs[ld.key] || [];
+        const chips = list.length
+          ? list.map(p => `<span class="planet-chip">${escapeHtml(p)} (${scores[p] ? scores[p].toFixed(1) : "0.0"})</span>`).join("")
+          : `<span class="card-sub">None</span>`;
+        return `
+          <div class="sig-row">
+            <div class="sig-level">${ld.label}</div>
+            <div class="sig-planets">${chips}</div>
+          </div>
+        `;
+      }).join("");
+
+      const hLevels = data.house_levels || {};
+      document.getElementById("perHouseList").innerHTML = Object.entries(hLevels).map(([h, lvls]) => {
+        const parts = ["A", "B", "C", "D"]
+          .filter(k => lvls[k] && lvls[k].length)
+          .map(k => `<span class="planet-chip">${k}: ${escapeHtml(lvls[k].join(", "))}</span>`)
+          .join("");
+        return `
+          <div class="sig-row">
+            <div class="sig-level">House ${escapeHtml(h)}</div>
+            <div class="sig-planets">${parts || `<span class="card-sub">None</span>`}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderCuspCheck(data) {
+      const checks = data.cusp_checks || [];
+      document.getElementById("cuspTableBody").innerHTML = checks.map(c => {
+        const badgeCls =
+          c.status === "yes" ? "badge-yes" :
+          c.status === "delay" ? "badge-delay" :
+          c.status === "no" ? "badge-no" : "badge-neutral";
+        const warnHtml = c.warn ? `<span class="badge badge-warn">12th/Neg</span>` : "";
+        return `
+          <tr>
+            <td><strong>Cusp ${c.cusp}</strong></td>
+            <td>${escapeHtml(c.sign)}</td>
+            <td><strong>${escapeHtml(c.sub_lord)}</strong></td>
+            <td>${escapeHtml(c.sub_lord_star)}</td>
+            <td>[${(c.signifies || []).join(", ")}]</td>
+            <td><span class="badge ${badgeCls}">${escapeHtml(c.verdict)}</span>${warnHtml}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="6" class="empty-msg">No cusp checks available.</td></tr>`;
+    }
+
+    function renderOutlookSection(myo) {
+      const sec = document.getElementById("sec-outlook");
+      if (!myo || !myo.topics || !myo.topics.length) {
+        sec.style.display = "none";
+        return;
+      }
+
+      document.getElementById("outlookTitle").textContent =
+        `${myo.years}-Year Multi-Topic Outlook (Positives & Negatives)`;
+      document.getElementById("outlookSub").textContent =
+        `Window: ${myo.start_date} to ${myo.end_date} • Dasha & Cusp Sub-Lord evaluation across all life topics`;
+      document.getElementById("outlookDepthBadge").textContent = `Dasha Depth: ${myo.depth_name}`;
+
+      const filtered = outlookFilter === "all"
+        ? myo.topics
+        : myo.topics.filter(t => t.verdict_tone === outlookFilter);
+
+      document.getElementById("outlookGrid").innerHTML = filtered.map(t => {
+        const badgeCls =
+          t.verdict_tone === "positive" ? "badge-yes" :
+          t.verdict_tone === "mixed" ? "badge-delay" : "badge-no";
+        const barColor =
+          t.verdict_tone === "positive" ? "var(--success)" :
+          t.verdict_tone === "mixed" ? "var(--warning)" : "var(--danger)";
+
+        const posItems = (t.positives || []).map(p => `<li>${escapeHtml(p)}</li>`).join("");
+        const negItems = (t.negatives || []).map(n => `<li>${escapeHtml(n)}</li>`).join("");
+
+        let bodyWatchHtml = "";
+        if (t.topic_key === "health" && t.body_vulnerabilities && Array.isArray(t.body_vulnerabilities.watchlist)) {
+          const wl = t.body_vulnerabilities.watchlist;
+          if (wl.length > 0) {
+            const rowsHtml = wl.map(w => {
+              let partsHtml = "";
+              if (Array.isArray(w.parts) && w.parts.length > 0) {
+                partsHtml = w.parts.map(pt => {
+                  const tierLower = (pt.tier || "mild").toLowerCase();
+                  const tierCls =
+                    tierLower === "high" ? "tier-high" :
+                    tierLower === "moderate" ? "tier-moderate" : "tier-mild";
+                  const ptsVal = typeof pt.points === "number" ? pt.points.toFixed(1) : pt.points;
+                  return `
+                    <span class="part-pill">
+                      <span>${escapeHtml(pt.part)}</span>
+                      <span class="tier-badge ${tierCls}">${escapeHtml(pt.tier)}</span>
+                      <span class="kp-pts">${escapeHtml(ptsVal)} pts</span>
+                    </span>
+                  `;
+                }).join("");
+              } else {
+                partsHtml = `<span class="part-pill">${escapeHtml(w.body_parts || "")}</span>`;
+              }
+
+              return `
+                <div class="watch-row">
+                  <div class="watch-span">${escapeHtml(w.span)}</div>
+                  <div class="watch-parts">${partsHtml}</div>
+                </div>
+              `;
+            }).join("");
+
+            bodyWatchHtml = `
+              <div class="body-watch-box">
+                <div class="body-watch-header">
+                  <span class="body-watch-title">Body-Part Sensitivity — Caution Watchlist</span>
+                  <span class="body-watch-badge">KP Significator Emphasis</span>
+                </div>
+                <div class="watch-list">${rowsHtml}</div>
+                <div class="watch-disclaimer">${escapeHtml(t.body_vulnerabilities.disclaimer || "")}</div>
+              </div>
+            `;
+          }
+        }
+
+        return `
+          <div class="topic-card">
+            <div class="topic-top">
+              <div>
+                <div class="topic-title">${escapeHtml(t.topic_label)}</div>
+                <div class="topic-houses">Cusps: (${(t.cusps || []).join(", ")}) • Target: [${(t.target_houses || []).join(", ")}] • Neg: [${(t.neg_houses || []).join(", ")}]</div>
+              </div>
+              <span class="badge ${badgeCls}">${escapeHtml(t.verdict)}</span>
+            </div>
+
+            <div class="score-bar-wrap">
+              <div class="score-meta">
+                <span>Net Outlook Score: ${t.outlook_score}/100</span>
+                <span>Fav: ${t.favorable_pct}% • Caution: ${t.caution_pct}%</span>
+              </div>
+              <div class="score-track">
+                <div class="score-fill" style="width: ${t.outlook_score}%; background: ${barColor};"></div>
+              </div>
+            </div>
+
+            <div class="pos-neg-block">
+              <div class="pn-box pos">
+                <div class="pn-heading">Positives &amp; Opportunities</div>
+                <ul>${posItems}</ul>
+              </div>
+              <div class="pn-box neg">
+                <div class="pn-heading">Negatives &amp; Cautions</div>
+                <ul>${negItems}</ul>
+              </div>
+            </div>
+
+            ${bodyWatchHtml}
+          </div>
+        `;
+      }).join("") || `<div class="empty-msg">No topics match this filter.</div>`;
+    }
+
+    function renderYearlySummary(ys) {
+      const sec = document.getElementById("sec-yearly-summary");
+      if (!ys || !ys.entries || !ys.entries.length) {
+        if (sec) sec.style.display = "none";
+        return;
+      }
+
+      document.getElementById("nav-badge-yearly").textContent = `${ys.years}Y`;
+      document.getElementById("yearly-summary-title").textContent =
+        `${ys.years}-Year Summary (${ys.start_year}–${ys.end_year})`;
+
+      const pillsEl = document.getElementById("yearly-filter-pills");
+      const gridEl = document.getElementById("yearly-summary-grid");
+      let activeYear = "ALL";
+
+      function drawCards() {
+        const filtered = activeYear === "ALL"
+          ? ys.entries
+          : ys.entries.filter(e => String(e.year) === String(activeYear));
+
+        gridEl.innerHTML = filtered.map(item => `
+          <div style="border:1px solid var(--border); border-radius:12px; padding:16px; background:var(--surface-alt, rgba(255,255,255,0.02));">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--border);">
+              <span style="font-size:1.1rem; font-weight:700; color:var(--accent);">${item.year}</span>
+              <span style="font-size:0.82rem; opacity:0.85; font-weight:500;">${item.theme}</span>
+            </div>
+            <div style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.08); border-left:3px solid #10b981;">
+              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#10b981; margin-bottom:6px;">Positives</div>
+              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                ${item.positives.map(p => `<li style="margin-bottom:4px;"><strong>${p.date_range}:</strong> ${p.description}</li>`).join("")}
+              </ul>
+            </div>
+            <div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444;">
+              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#ef4444; margin-bottom:6px;">Negatives & Cautions</div>
+              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                ${item.negatives.map(n => `<li style="margin-bottom:4px;"><strong>${n.date_range}:</strong> ${n.description}</li>`).join("")}
+              </ul>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      const yearsList = ["ALL", ...ys.entries.map(e => String(e.year))];
+      pillsEl.innerHTML = yearsList.map(yr => `
+        <button class="pill-btn" data-yr="${yr}" style="padding:4px 10px; border-radius:999px; border:1px solid var(--border); cursor:pointer; font-size:0.78rem; background:${yr === "ALL" ? "var(--accent)" : "transparent"}; color:${yr === "ALL" ? "#0b0f19" : "inherit"}; font-weight:600;">
+          ${yr === "ALL" ? "All Years" : yr}
+        </button>
+      `).join("");
+
+      pillsEl.querySelectorAll(".pill-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeYear = btn.dataset.yr;
+          pillsEl.querySelectorAll(".pill-btn").forEach(b => {
+            const isAct = b.dataset.yr === activeYear;
+            b.style.background = isAct ? "var(--accent)" : "transparent";
+            b.style.color = isAct ? "#0b0f19" : "inherit";
+          });
+          drawCards();
+        });
+      });
+
+      drawCards();
+    }
+
+
+    initDashboard(DATA);
+  
+document.addEventListener("click", function(e) {
+  const a = e.target.closest('a[href="#partner-profile-section"]');
+  if (!a) return;
+  const target = document.getElementById("partner-profile-section");
+  if (target) {
+    e.preventDefault();
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.querySelectorAll(".nav-link").forEach(el => el.classList.remove("active"));
+    a.classList.add("active");
+  }
+});
+</script>

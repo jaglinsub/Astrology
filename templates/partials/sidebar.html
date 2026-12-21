@@ -1,0 +1,81 @@
+<aside class="sidebar">
+    <div>
+      <div class="brand">
+        <div class="brand-logo" aria-label="Astrology Icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="4"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Jyotish Compass</div>
+          <div class="brand-sub">Celestial Timing &amp; Insights</div>
+        </div>
+      </div>
+
+      <!-- Dual-Theme Switcher Button (Option 3 Dark / Option 4 Light) -->
+      <button type="button" class="theme-switch-btn" id="themeToggleBtn" aria-label="Switch color theme">
+        <span class="theme-switch-left">
+          <span id="themeIcon">🧭</span>
+          <span id="themeLabel">Deep Teal &amp; Brass</span>
+        </span>
+        <span class="theme-pill-tag" id="themeSwitchAction">Light</span>
+      </button>
+
+      <nav class="nav-list">
+        <a class="nav-link active" href="#sec-dashboard">
+          <span>Dashboard</span>
+        </a>
+        <a class="nav-link" href="#sec-peak-windows">
+          <span>Peak Windows</span>
+          <span class="nav-count" id="navPeakCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-exact-dates">
+          <span>Exact Dates</span>
+          <span class="nav-count" id="navDateCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-timeline">
+          <span>Dasha Timeline</span>
+          <span class="nav-count" id="navTimelineCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-significators">
+          <span>Significators</span>
+        </a>
+        <a class="nav-link" href="#sec-cusp-check">
+          <span>Cusp Check &amp; Meta</span>
+        </a>
+        <a class="nav-link" href="#sec-outlook">
+          <span>Multi-Year Outlook</span>
+          <span class="nav-count" id="navOutlookCount">0</span>
+        </a>
+        <a class="nav-link" href="#sec-yearly-summary">
+          <span>Yearly Summary</span>
+          <span class="nav-count" id="nav-badge-yearly">5Y</span>
+        </a>
+      </nav>
+    </div>
+
+    <div class="sidebar-bottom">
+      <div class="sidebar-dash-header">
+        <h1 id="dashHeading">Name: Sample Chart</h1>
+        <div class="sidebar-dash-meta" id="topbarMeta">
+          <span>Birth: <strong>—</strong></span>
+        </div>
+      </div>
+
+      <div class="sidebar-meta">
+        <div class="sidebar-meta-row"><span>TOPIC:</span> <strong id="sideTopic">—</strong></div>
+        <div class="sidebar-meta-row"><span>Window:</span> <strong id="sideWindow">—</strong></div>
+        <div class="sidebar-meta-row"><span>Ayanamsa:</span> <strong id="sideAyanamsa">—</strong></div>
+        <div class="sidebar-meta-row"><span>Depth:</span> <strong id="sideDepth">—</strong></div>
+      </div>
+    </div>
+  </aside>

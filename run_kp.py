@@ -1,0 +1,34 @@
+import configparser, re
+from pathlib import Path
+
+def _resolve_output_html(cfg_path="kp_config.properties"):
+    c = configparser.ConfigParser()
+    c.read(cfg_path, encoding="utf-8")
+    raw = ""
+    if "birth" in c:
+        raw = c["birth"].get("active_profile", "").strip() or c["birth"].get("name", "").strip()
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")
+    return f"kp_report_out_{safe}.html" if safe else _resolve_output_html()
+
+"""
+run_kp.py
+Entry point for the modular KP Astrology engine and dashboard generator.
+"""
+
+from kp_astro.config_loader import load_config_from_properties
+from kp_astro.console_printer import print_console_report
+from kp_astro.dashboard_builder import export_dashboard, get_kp_report_data
+
+
+def main():
+    # Switch profiles either via kp_config.properties (`active_profile = ...` or `[birth] name = ...`)
+    # or by passing active_profile="Mitra" / "Pavii" / "Dhanya" / "Jag" here:
+    active_profile = None
+    active_config = load_config_from_properties("kp_config.properties", active_profile=active_profile)
+    report = get_kp_report_data(active_config)
+    print_console_report(report)
+    export_dashboard(report, templates_dir="templates", output_path=_resolve_output_html())
+
+
+if __name__ == "__main__":
+    main()

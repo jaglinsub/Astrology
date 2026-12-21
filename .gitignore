@@ -1,0 +1,23 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*\$py.class
+.venv/
+venv/
+env/
+
+# Personal birth charts & generated HTML reports
+kp_config.properties
+kp_report_out.html
+kp_report_out_*.html
+*.out.html
+
+# Temporary helper & migration scripts
+fix_*.py
+modularize_*.py
+cleanup_*.py
+
+# macOS & IDE metadata
+.DS_Store
+.vscode/
+.idea/
