@@ -800,3 +800,11 @@
 .is-collapsed > .card-collapsible-body {
   display: none !important;
 }
+
+/* Fix Yearly Summary grid after collapsible wrapper */
+#sec-yearly-summary #yearly-summary-grid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)) !important;
+  gap: 14px !important;
+  align-items: stretch !important;
+}
