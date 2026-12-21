@@ -7,7 +7,7 @@ venv/
 env/
 
 # Personal birth charts & generated HTML reports
-kp_config.properties
+# kp_config.properties
 kp_report_out.html
 kp_report_out_*.html
 *.out.html
