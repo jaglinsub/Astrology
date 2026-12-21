@@ -789,6 +789,37 @@
     
     // === ENHANCEMENTS #2 #3 #4 #5 ===
     function renderEnhancements(data) {
+
+      // === BIRTH_CHART_TOP_AND_TITLE ===
+      // 1. Update Birth Chart card title with Name, Rasi, Nakshatra & Lagnam (Tamil names)
+      const bcCard = document.getElementById("sec-birth-charts");
+      if (bcCard && data.chart_svg) {
+        const lagnaSign = (data.chart_svg.lagna && data.chart_svg.lagna.sign) || "-";
+        let moonSign = "-";
+        let moonNak = "-";
+        const rasiBoxes = data.chart_svg.rasi_boxes || {};
+        for (const key of Object.keys(rasiBoxes)) {
+          const found = (rasiBoxes[key] || []).find(p => p.name === "Chandra");
+          if (found) {
+            moonSign = found.sign || "-";
+            moonNak = found.nakshatra || "-";
+            break;
+          }
+        }
+        const nameStr = (data.meta && data.meta.name) || "Sample Chart";
+        const bcTitle = bcCard.querySelector(".card-title");
+        if (bcTitle) {
+          bcTitle.textContent = `${nameStr} — Rasi: ${moonSign} | Nakshatra: ${moonNak} | Lagnam: ${lagnaSign}`;
+        }
+
+        // 2. Move Birth Chart card to the very top above Top Peak Strength KPI row
+        const kpiEl = document.getElementById("kpiPeakPct");
+        const kpiRow = kpiEl ? (kpiEl.closest(".kpi-grid") || kpiEl.closest(".grid-3") || kpiEl.parentElement.parentElement) : null;
+        if (kpiRow && kpiRow.parentNode) {
+          kpiRow.parentNode.insertBefore(bcCard, kpiRow.nextSibling);
+        }
+      }
+
       // #2 South Indian SVG Charts
       const chartsWrap = document.getElementById("si-charts-container");
       const tooltip = document.getElementById("chart-tooltip");
@@ -922,6 +953,14 @@
     initDashboard(DATA);
     renderEnhancements(DATA);
     initCollapsibleCards();
+
+    // === BIRTH_CHARTS_SIDEBAR_ORDER ===
+    const _dashNav = document.querySelector(".nav-link[href='#sec-dashboard']");
+    const _bcNav = document.querySelector(".nav-link[href='#sec-birth-charts']");
+    if (_dashNav && _bcNav && _dashNav.parentNode) {
+      _dashNav.parentNode.insertBefore(_bcNav, _dashNav.nextSibling);
+    }
+
   
 document.addEventListener("click", function(e) {
   const a = e.target.closest(
