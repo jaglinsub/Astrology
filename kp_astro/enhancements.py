@@ -5,19 +5,47 @@ Modular enhancements for the KP Astrology Engine:
   - #5 KP vs. Lahiri Ayanamsa Cusp Sub-Lord Diff
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import swisseph as swe
 
 from .constants import AYANAMSA_MAP, NODE_MAP, SIGN_NAMES
 from .chart_math import get_kp_lords, get_bhava
 
+def compute_current_transit_planets(engine_cfg: dict) -> tuple[dict, str]:
+    """Computes current UTC sidereal planet longitudes for Gochara overlay."""
+    swe.set_sid_mode(AYANAMSA_MAP[engine_cfg["ayanamsa"]], 0, 0)
+    now_utc = datetime.now(timezone.utc)
+    ut_hour = now_utc.hour + now_utc.minute / 60.0 + now_utc.second / 3600.0
+    jd_ut = swe.julday(now_utc.year, now_utc.month, now_utc.day, ut_hour)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    planet_ids = {
+        "Sooriyan": swe.SUN,
+        "Chandra": swe.MOON,
+        "Sevvai": swe.MARS,
+        "Budhan": swe.MERCURY,
+        "Guru": swe.JUPITER,
+        "Sukran": swe.VENUS,
+        "Shani": swe.SATURN,
+        "Rahu": NODE_MAP[engine_cfg["node_type"]],
+    }
+    t_planets = {}
+    for name, pid in planet_ids.items():
+        pos, _ = swe.calc_ut(jd_ut, pid, flags)
+        t_planets[name] = pos[0] % 360.0
+    t_planets["Ketu"] = (t_planets["Rahu"] + 180.0) % 360.0
+
+    # Format timestamp in IST (UTC+5:30) or UTC label
+    ist_dt = now_utc + timedelta(hours=5, minutes=30)
+    return t_planets, ist_dt.strftime("%Y-%m-%d %H:%M IST")
 
 def _get_navamsa_sign_idx(deg: float) -> int:
     """Returns 0-11 Rasi index for the D9 Navamsa division (each pada = 3°20')."""
     return int((deg % 360.0) / (10.0 / 3.0)) % 12
 
 
-def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict) -> dict:
+def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict, transit_planets: dict | None = None,
+    transit_as_of: str = "",) -> dict:
     """Prepares structured sign-, navamsa-, and bhava-grouped data for South Indian SVG rendering."""
     rasi_boxes = {i: [] for i in range(12)}
     navamsa_boxes = {i: [] for i in range(12)}
@@ -46,6 +74,21 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
         navamsa_boxes[d9_sign_idx].append(entry)
         bhava_boxes[bhava_num].append(entry)
 
+    transit_rasi_boxes = {i: [] for i in range(12)}
+    if transit_planets:
+        for p, deg in transit_planets.items():
+            t_info = get_kp_lords(deg)
+            t_sign_idx = int((deg % 360.0) / 30.0)
+            transit_rasi_boxes[t_sign_idx].append({
+                "name": p,
+                "short": p[:2].upper() if p != "Sooriyan" else "Su",
+                "deg": round(deg % 30.0, 2),
+                "sign": t_info["sign"],
+                "nakshatra": t_info["nakshatra"],
+                "star_lord": t_info["star_lord"],
+                "sub_lord": t_info["sub_lord"],
+            })
+
     # Mark Lagna (Ascendant / Cusp 1)
     lagna_deg = cusps[0] % 360.0
     lagna_sign = int(lagna_deg / 30.0)
@@ -65,6 +108,8 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
         "rasi_boxes": {str(k): v for k, v in rasi_boxes.items()},
         "navamsa_boxes": {str(k): v for k, v in navamsa_boxes.items()},
         "bhava_boxes": {str(k): v for k, v in bhava_boxes.items()},
+        "transit_rasi_boxes": {str(k): v for k, v in transit_rasi_boxes.items()},
+        "transit_as_of": transit_as_of,
         "cusps": [
             {
                 "cusp": i + 1,

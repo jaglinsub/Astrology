@@ -970,3 +970,37 @@
   font-weight: 600;
   color: var(--text);
 }
+
+/* === Transit (Gochara) Overlay & Legend === */
+.si-transit-chip {
+  font-size: 9px;
+  font-weight: 700;
+  fill: #0d9488; /* Teal for current transit */
+  cursor: pointer;
+}
+.si-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+.si-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.si-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.si-dot-natal {
+  background: var(--text, #1e293b);
+}
+.si-dot-transit {
+  background: #0d9488;
+}

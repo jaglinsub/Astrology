@@ -13,6 +13,12 @@ from pathlib import Path
 from datetime import timedelta
 import swisseph as swe
 
+from kp_astro.enhancements import (
+    build_chart_svg_data,
+    compute_ayanamsa_diff,
+    compute_current_transit_planets,
+    compute_transits_and_rp,
+)
 from kp_astro.constants import (
     AYANAMSA_MAP,
     DEPTH_NAMES,
@@ -77,6 +83,13 @@ def get_kp_report_data(cfg: dict) -> dict:
         sun_deg=planets["Sooriyan"],
         moon_deg=planets["Chandra"],
         jd_ut=jd_ut,
+    )
+
+    t_planets, t_as_of = compute_current_transit_planets(engine_cfg)
+    chart_svg = build_chart_svg_data(
+        planets, cusps, planet_info, planet_houses,
+        transit_planets=t_planets,
+        transit_as_of=t_as_of,
     )
 
     w_start = query_cfg["window_start"]
@@ -198,9 +211,8 @@ def get_kp_report_data(cfg: dict) -> dict:
             cusp_eval=cusp_eval,
         )
 
-    from .enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff
     _enh_data = {
-        "chart_svg": build_chart_svg_data(planets, cusps, planet_info, planet_houses),
+        "chart_svg": chart_svg,
         "transits_rp": compute_transits_and_rp(birth_cfg, engine_cfg, cusps),
         "ayanamsa_diff": compute_ayanamsa_diff(birth_cfg, engine_cfg),
     }

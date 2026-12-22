@@ -873,19 +873,46 @@
             const lbl = !isBhava
               ? (isLagna ? "ASC" : "")
               : `H${((s - data.chart_svg.lagna.sign_idx + 12) % 12) + 1}`;
+
+            // --- (1) REPLACE your existing `const chips = ...` block with this ---
+            // (Slightly tighter y-spacing so natal planets stay in the upper half of the box)
             const chips = items.map((p, idx) => {
-              const py = y + 28 + Math.floor(idx / 2) * 16;
-              const px = x + 10 + (idx % 2) * 34;
-              const tip = `${p.name}: ${p.deg}° ${p.sign} (D9: ${p.d9_sign}) | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
+              const py = y + 28 + Math.floor(idx / 2) * 14;
+              const px = x + 8 + (idx % 2) * 34;
+              const tip = `[NATAL] ${p.name}: ${p.deg}° ${p.sign} (D9: ${p.d9_sign}) | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
               return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${escapeHtml(tip)}">${p.short}</text>`;
             }).join("");
+
+            // --- (2) ADD right below `chips` and right above `cells += <rect...` ---
+            let transitChips = "";
+            if (mode === "rasi" && data.chart_svg.transit_rasi_boxes) {
+              const tItems = data.chart_svg.transit_rasi_boxes[String(s)] || [];
+              transitChips = tItems.map((t, idx) => {
+                const ty = y + 60 + Math.floor(idx / 3) * 11;
+                const tx = x + 6 + (idx % 3) * 24;
+                const tip = `[TRANSIT ${data.chart_svg.transit_as_of}] ${t.name}: ${t.deg}° ${t.sign} | ${t.nakshatra} | Star: ${t.star_lord} | Sub: ${t.sub_lord}`;
+                return `<text x="${tx}" y="${ty}" class="si-transit-chip" data-tip="${escapeHtml(tip)}">${t.short}*</text>`;
+              }).join("");
+            }
+
             cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
             if (lbl) cells += `<text x="${x + 6}" y="${y + 13}" class="si-cusp-lbl">${lbl}</text>`;
-            cells += chips;
+            cells += chips + transitChips; // <-- (2b) CHANGE `cells += chips;` to `cells += chips + transitChips;`
           }
+
           cells += `<text x="160" y="156" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">${title}</text>`;
           cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${centerSub}</text>`;
-          return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg></div>`;
+
+          // --- (3) ADD right before the `return` line ---
+          const legendHtml = mode === "rasi" && data.chart_svg.transit_as_of
+            ? `<div class="si-legend">
+                 <span class="si-legend-item"><span class="si-dot si-dot-natal"></span>Natal (Birth)</span>
+                 <span class="si-legend-item"><span class="si-dot si-dot-transit"></span>Transit* (${escapeHtml(data.chart_svg.transit_as_of)})</span>
+               </div>`
+            : "";
+
+          // --- (3b) APPEND `${legendHtml}` right after `</svg>` ---
+          return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg>${legendHtml}</div>`;
         };
 
         chartsWrap.innerHTML =
