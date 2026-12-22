@@ -17,7 +17,7 @@ Core KP Astrological calculations: Swiss Ephemeris positions, Placidus cusps,
 Sign/Star/Sub-Lords, House Significators (Levels A-D), and Cusp Yes/No checks.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import swisseph as swe
 from .constants import (
     AYANAMSA_MAP,
@@ -31,6 +31,21 @@ from .constants import (
     LEVEL_WEIGHTS,
 )
 
+from .constants import (
+    AYANAMSA_MAP,
+    NODE_MAP,
+    SIGN_NAMES,
+    SIGN_LORDS,
+    PLANET_CYCLE,
+    DASHA_YEARS,
+    NAKSHATRA_NAMES,
+    NAK_SPAN,
+    LEVEL_WEIGHTS,
+    TAMIL_WEEKDAYS,
+    THITHI_NAMES,
+    YOGAM_NAMES,
+    KARANAM_MOVABLE,
+)
 
 def get_kp_lords(deg: float) -> dict:
     deg = deg % 360.0
@@ -93,6 +108,73 @@ def compute_kp_chart(birth_cfg: dict, engine_cfg: dict):
 
     return planets, cusps
 
+def compute_birth_panchangam(birth_cfg: dict, sun_deg: float, moon_deg: float, jd_ut: float) -> dict:
+    """Computes Thithi, Vaar (sunrise-based), Nakshatra & Padam, Yogam, and Karanam."""
+    # 1. Vaar (Tamil weekday, switched at local sunrise)
+    geopos = (birth_cfg["lon"], birth_cfg["lat"], 0.0)
+    rsmi = swe.CALC_RISE | swe.BIT_DISC_CENTER
+    # Search sunrise from local midnight of birth date (converted to UTC)
+    local_dt = birth_cfg["datetime"]
+    tz_off = birth_cfg["tz_offset_hours"]
+    midnight_utc = datetime(local_dt.year, local_dt.month, local_dt.day) - timedelta(hours=tz_off)
+    jd_midnight = swe.julday(midnight_utc.year, midnight_utc.month, midnight_utc.day,
+                             midnight_utc.hour + midnight_utc.minute / 60.0)
+    res_flag, tret = swe.rise_trans(jd_midnight, swe.SUN, rsmi, geopos)
+    sunrise_jd = tret[0] if res_flag == 0 else jd_midnight + 0.25
+
+    weekday_idx = local_dt.weekday()  # 0=Mon ... 6=Sun
+    if jd_ut < sunrise_jd:
+        weekday_idx = (weekday_idx - 1) % 7
+    vaar = TAMIL_WEEKDAYS[weekday_idx]
+
+    # 2. Thithi (each = 12° Moon - Sun)
+    diff = (moon_deg - sun_deg) % 360.0
+    thithi_idx = int(diff / 12.0)  # 0..29
+    if thithi_idx == 14:
+        thithi = "Pournami (பௌர்ணமி)"
+        paksha = "Shukla"
+    elif thithi_idx == 29:
+        thithi = "Amavasai (அமாவாசை)"
+        paksha = "Krishna"
+    elif thithi_idx < 14:
+        paksha = "Shukla Paksha (வளர்பிறை)"
+        thithi = f"{paksha} - {THITHI_NAMES[thithi_idx]}"
+    else:
+        paksha = "Krishna Paksha (தேய்பிறை)"
+        thithi = f"{paksha} - {THITHI_NAMES[thithi_idx - 15]}"
+
+    # 3. Nakshatra & Padam (each star = 13°20', each padam = 3°20')
+    nak_span = 40.0 / 3.0
+    padam_span = nak_span / 4.0
+    nak_idx = int(moon_deg / nak_span)
+    padam = int((moon_deg - nak_idx * nak_span) / padam_span) + 1
+    nakshatra_str = f"{NAKSHATRA_NAMES[nak_idx]} - Padam {padam} (பாதம் {padam})"
+
+    # 4. Yogam (each = 13°20' of Sun + Moon)
+    yoga_sum = (sun_deg + moon_deg) % 360.0
+    yoga_idx = int(yoga_sum / nak_span)
+    yogam = YOGAM_NAMES[yoga_idx]
+
+    # 5. Karanam (half of a Thithi = 6° of Moon - Sun, 60 half-thithis in a lunar month)
+    kar_idx = int(diff / 6.0)  # 0..59
+    if kar_idx == 0:
+        karanam = "Kimstughnam (கிம்ஸ்துக்னம்)"
+    elif kar_idx == 57:
+        karanam = "Sakuni (சகுனி)"
+    elif kar_idx == 58:
+        karanam = "Chatushpadam (சதுஷ்பாதம்)"
+    elif kar_idx == 59:
+        karanam = "Nagam (நாகவம்)"
+    else:
+        karanam = KARANAM_MOVABLE[(kar_idx - 1) % 7]
+
+    return {
+        "thithi": thithi,
+        "vaar": vaar,
+        "nakshatra_padam": nakshatra_str,
+        "yogam": yogam,
+        "karanam": karanam,
+    }
 
 def get_bhava(deg: float, cusps: list) -> int:
     for i in range(12):
@@ -658,6 +740,42 @@ PLANET_INDUSTRIES = {
     "Ketu":     "Specialized Research, Medicine/Pharma, Spiritual/Wellness, Niche Consulting",
 }
 
+TAMIL_WEEKDAYS = [
+    "Thingal (திங்கள்)",     # Monday
+    "Sevvai (செவ்வாய்)",    # Tuesday
+    "Budhan (புதன்)",        # Wednesday
+    "Viyazhan (வியாழன்)",   # Thursday
+    "Velli (வெள்ளி)",        # Friday
+    "Sani (சனி)",            # Saturday
+    "Gnayiru (ஞாயிறு)",      # Sunday
+]
+
+THITHI_NAMES = [
+    "Prathamai (பிரதமை)", "Dwitiyai (துவிதியை)", "Tritiyai (திருதியை)",
+    "Chaturthi (சதுர்த்தி)", "Panchami (பஞ்சமி)", "Shashti (சஷ்டி)",
+    "Saptami (சப்தமி)", "Ashtami (அஷ்டமி)", "Navami (நவமி)",
+    "Dashami (தசமி)", "Ekadashi (ஏகாதசி)", "Dwadashi (துவாதசி)",
+    "Trayodashi (திரயோதசி)", "Chaturdashi (சதுர்தசி)",
+]
+
+YOGAM_NAMES = [
+    "Vishkambam (விஷ்கம்பம்)", "Preethi (ப்ரீதி)", "Ayushman (ஆயுஷ்மான்)",
+    "Sowbhagyam (சௌபாக்யம்)", "Sobhanam (சோபனம்)", "Athigandam (அதிகண்டம்)",
+    "Sukarmam (சுகர்மம்)", "Dhrithi (திருதி)", "Soolam (சூலம்)",
+    "Kandam (கண்டம்)", "Virutthi (விருத்தி)", "Dhruvam (துருவம்)",
+    "Vyagatham (வியாகாதம்)", "Harshanam (ஹர்ஷணம்)", "Vajram (வஜ்ரம்)",
+    "Siddhi (சித்தி)", "Vyatipatham (வியதிபாதம்)", "Variyan (வரியான்)",
+    "Parigam (பரிகம்)", "Sivam (சிவம்)", "Siddham (சித்தம்)",
+    "Sadhyam (சாத்தியம்)", "Subham (சுபம்)", "Suklam (சுக்லம்)",
+    "Brahma (பிரம்மா)", "Mahendram (மகேந்திரம்)", "Vaidhrithi (வைதிருதி)",
+]
+
+KARANAM_MOVABLE = [
+    "Bavam (பவம்)", "Balavam (பாலவம்)", "Kaulavam (கௌலவம்)",
+    "Taitilam (தைதுலம்)", "Karajai (கரசை)", "Vanijai (வணிசை)",
+    "Bhadra / Vishti (பத்திரை)",
+]
+
 
 === FILE: kp_astro/dasha_timing.py ===
 """
@@ -898,6 +1016,9 @@ from html import escape
 import webbrowser
 from pathlib import Path
 
+from datetime import timedelta
+import swisseph as swe
+
 from kp_astro.constants import (
     AYANAMSA_MAP,
     DEPTH_NAMES,
@@ -905,6 +1026,7 @@ from kp_astro.constants import (
 from kp_astro.chart_math import (
     analyze_kp_significators,
     build_combined_summary,
+    compute_birth_panchangam,
     compute_kp_chart,
     evaluate_cusps_for_preset,
     get_negative_planet_alerts,
@@ -951,6 +1073,17 @@ def get_kp_report_data(cfg: dict) -> dict:
     effective_primary_planets = cd_planets if is_cd_fallback else ab_planets
 
     cusp_checks = evaluate_cusps_for_preset(cusp_eval, preset, neg_alerts)
+
+    utc_dt = birth_cfg["datetime"] - timedelta(hours=birth_cfg["tz_offset_hours"])
+    ut_hour = utc_dt.hour + utc_dt.minute / 60.0 + utc_dt.second / 3600.0
+    jd_ut = swe.julday(utc_dt.year, utc_dt.month, utc_dt.day, ut_hour)
+
+    panchangam = compute_birth_panchangam(
+        birth_cfg=birth_cfg,
+        sun_deg=planets["Sooriyan"],
+        moon_deg=planets["Chandra"],
+        jd_ut=jd_ut,
+    )
 
     w_start = query_cfg["window_start"]
     w_end = query_cfg["window_end"]
@@ -1116,6 +1249,7 @@ def get_kp_report_data(cfg: dict) -> dict:
         "job_profile": job_profile,
         "education_profile": education_profile,
         "body_watchlist_yearly": body_watchlist_yearly,
+        "panchangam": panchangam,
     }
 
 
@@ -1307,14 +1441,21 @@ from .constants import AYANAMSA_MAP, NODE_MAP, SIGN_NAMES
 from .chart_math import get_kp_lords, get_bhava
 
 
+def _get_navamsa_sign_idx(deg: float) -> int:
+    """Returns 0-11 Rasi index for the D9 Navamsa division (each pada = 3°20')."""
+    return int((deg % 360.0) / (10.0 / 3.0)) % 12
+
+
 def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict) -> dict:
-    """Prepares structured sign- and bhava-grouped data for South Indian SVG rendering."""
+    """Prepares structured sign-, navamsa-, and bhava-grouped data for South Indian SVG rendering."""
     rasi_boxes = {i: [] for i in range(12)}
+    navamsa_boxes = {i: [] for i in range(12)}
     bhava_boxes = {i: [] for i in range(1, 13)}
 
     for p, deg in planets.items():
         info = planet_info[p]
         sign_idx = int((deg % 360.0) / 30.0)
+        d9_sign_idx = _get_navamsa_sign_idx(deg)
         bhava_num = get_bhava(deg, cusps)
         houses = sorted(planet_houses.get(p, set()))
         entry = {
@@ -1323,6 +1464,7 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
             "deg": round(deg % 30.0, 2),
             "abs_deg": round(deg % 360.0, 4),
             "sign": info["sign"],
+            "d9_sign": SIGN_NAMES[d9_sign_idx],
             "nakshatra": info["nakshatra"],
             "star_lord": info["star_lord"],
             "sub_lord": info["sub_lord"],
@@ -1330,11 +1472,13 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
             "bhava": bhava_num,
         }
         rasi_boxes[sign_idx].append(entry)
+        navamsa_boxes[d9_sign_idx].append(entry)
         bhava_boxes[bhava_num].append(entry)
 
     # Mark Lagna (Ascendant / Cusp 1)
     lagna_deg = cusps[0] % 360.0
     lagna_sign = int(lagna_deg / 30.0)
+    lagna_d9_sign = _get_navamsa_sign_idx(lagna_deg)
     lagna_lords = get_kp_lords(lagna_deg)
 
     return {
@@ -1342,10 +1486,13 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
             "deg": round(lagna_deg % 30.0, 2),
             "sign_idx": lagna_sign,
             "sign": lagna_lords["sign"],
+            "d9_sign_idx": lagna_d9_sign,
+            "d9_sign": SIGN_NAMES[lagna_d9_sign],
             "star_lord": lagna_lords["star_lord"],
             "sub_lord": lagna_lords["sub_lord"],
         },
         "rasi_boxes": {str(k): v for k, v in rasi_boxes.items()},
+        "navamsa_boxes": {str(k): v for k, v in navamsa_boxes.items()},
         "bhava_boxes": {str(k): v for k, v in bhava_boxes.items()},
         "cusps": [
             {
@@ -3103,11 +3250,12 @@ if __name__ == "__main__":
 <div class="card" id="sec-birth-charts">
   <div class="card-header">
     <div>
-      <div class="card-title">Visual Birth Charts (Rasi &amp; Bhava Chalit)</div>
-      <div class="card-subtitle">South Indian SVG layout — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
+      <div class="card-title">Birth Charts (Rasi &amp; Bhava Chalit)</div>
+      <div class="card-subtitle">South Indian — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
     </div>
   </div>
   <div class="si-grid" id="si-charts-container"></div>
+  <div id="panchangam-strip" class="panchangam-grid"></div>
 </div>
 
 <!-- #3 Current Transits & Ruling Planets (RP) -->
@@ -4022,6 +4170,25 @@ if __name__ == "__main__":
           bcTitle.textContent = `${nameStr} — Rasi: ${moonSign} | Nakshatra: ${moonNak} | Lagnam: ${lagnaSign}`;
         }
 
+        // #2B Tamil Panchangam Snapshot at Birth
+      const panchEl = document.getElementById("panchangam-strip");
+      if (panchEl && data.panchangam) {
+        const p = data.panchangam;
+        const panchItems = [
+          ["Thithi (திதி)", p.thithi],
+          ["Vaar (கிழமை)", p.vaar],
+          ["Nakshatra & Padam (நட்சத்திரம்)", p.nakshatra_padam],
+          ["Yogam (யோகம்)", p.yogam],
+          ["Karanam (கரணம்)", p.karanam],
+        ];
+        panchEl.innerHTML = panchItems.map(([label, val]) => `
+          <div class="panch-item">
+            <div class="panch-label">${escapeHtml(label)}</div>
+            <div class="panch-val">${escapeHtml(val)}</div>
+          </div>
+        `).join("");
+      }
+
         // 2. Move Birth Chart card to the very top above Top Peak Strength KPI row
         const kpiEl = document.getElementById("kpiPeakPct");
         const kpiRow = kpiEl ? (kpiEl.closest(".kpi-grid") || kpiEl.closest(".grid-3") || kpiEl.parentElement.parentElement) : null;
@@ -4040,20 +4207,31 @@ if __name__ == "__main__":
           9:  [0, 2],                       4: [3, 2],
           8:  [0, 3], 7: [1, 3], 6: [2, 3], 5: [3, 3],
         };
-        const buildSvg = (title, boxes, isRasi) => {
-          const lagnaIdx = data.chart_svg.lagna.sign_idx;
+        const buildSvg = (title, boxes, mode) => {
+          const isBhava = mode === "bhava";
+          const lagnaIdx = mode === "navamsa"
+            ? data.chart_svg.lagna.d9_sign_idx
+            : data.chart_svg.lagna.sign_idx;
+          const centerSub = mode === "navamsa"
+            ? `D9 Lagna: ${data.chart_svg.lagna.d9_sign}`
+            : `${data.chart_svg.lagna.sign} ${data.chart_svg.lagna.deg}°`;
+
           let cells = "";
           for (let s = 0; s < 12; s++) {
             const [col, row] = siPos[s];
             const x = col * 80;
             const y = row * 80;
-            const isLagna = isRasi && s === lagnaIdx;
-            const items = isRasi ? (boxes[String(s)] || []) : (boxes[String(((s - lagnaIdx + 12) % 12) + 1)] || []);
-            const lbl = isRasi ? (isLagna ? "ASC" : "") : `H${((s - lagnaIdx + 12) % 12) + 1}`;
+            const isLagna = !isBhava && s === lagnaIdx;
+            const items = !isBhava
+              ? (boxes[String(s)] || [])
+              : (boxes[String(((s - data.chart_svg.lagna.sign_idx + 12) % 12) + 1)] || []);
+            const lbl = !isBhava
+              ? (isLagna ? "ASC" : "")
+              : `H${((s - data.chart_svg.lagna.sign_idx + 12) % 12) + 1}`;
             const chips = items.map((p, idx) => {
               const py = y + 28 + Math.floor(idx / 2) * 16;
               const px = x + 10 + (idx % 2) * 34;
-              const tip = `${p.name}: ${p.deg}° ${p.sign} | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
+              const tip = `${p.name}: ${p.deg}° ${p.sign} (D9: ${p.d9_sign}) | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
               return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${escapeHtml(tip)}">${p.short}</text>`;
             }).join("");
             cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
@@ -4061,12 +4239,14 @@ if __name__ == "__main__":
             cells += chips;
           }
           cells += `<text x="160" y="156" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">${title}</text>`;
-          cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${data.chart_svg.lagna.sign} ${data.chart_svg.lagna.deg}°</text>`;
+          cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${centerSub}</text>`;
           return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg></div>`;
         };
+
         chartsWrap.innerHTML =
-          buildSvg("Rasi Chart (D1)", data.chart_svg.rasi_boxes, true) +
-          buildSvg("Bhava Chalit (Placidus)", data.chart_svg.bhava_boxes, false);
+          buildSvg("Rasi Chart (D1)", data.chart_svg.rasi_boxes, "rasi") +
+          buildSvg("Navamsa (D9 / நவாம்சம்)", data.chart_svg.navamsa_boxes, "navamsa") +
+          buildSvg("Bhava Chalit (Placidus)", data.chart_svg.bhava_boxes, "bhava");
 
         chartsWrap.querySelectorAll(".si-planet-chip").forEach(el => {
           el.addEventListener("mouseenter", e => {
@@ -5223,5 +5403,34 @@ document.addEventListener("click", function(e) {
     display: grid !important;
     grid-template-columns: repeat(2, 1fr) !important;
   }
+}
+
+/* === Birth Panchangam Strip === */
+.panchangam-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.panch-item {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 12px;
+}
+.panch-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+.panch-val {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
 }
 

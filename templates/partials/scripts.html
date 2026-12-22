@@ -815,6 +815,25 @@
           bcTitle.textContent = `${nameStr} — Rasi: ${moonSign} | Nakshatra: ${moonNak} | Lagnam: ${lagnaSign}`;
         }
 
+        // #2B Tamil Panchangam Snapshot at Birth
+      const panchEl = document.getElementById("panchangam-strip");
+      if (panchEl && data.panchangam) {
+        const p = data.panchangam;
+        const panchItems = [
+          ["Thithi (திதி)", p.thithi],
+          ["Vaar (கிழமை)", p.vaar],
+          ["Nakshatra & Padam (நட்சத்திரம்)", p.nakshatra_padam],
+          ["Yogam (யோகம்)", p.yogam],
+          ["Karanam (கரணம்)", p.karanam],
+        ];
+        panchEl.innerHTML = panchItems.map(([label, val]) => `
+          <div class="panch-item">
+            <div class="panch-label">${escapeHtml(label)}</div>
+            <div class="panch-val">${escapeHtml(val)}</div>
+          </div>
+        `).join("");
+      }
+
         // 2. Move Birth Chart card to the very top above Top Peak Strength KPI row
         const kpiEl = document.getElementById("kpiPeakPct");
         const kpiRow = kpiEl ? (kpiEl.closest(".kpi-grid") || kpiEl.closest(".grid-3") || kpiEl.parentElement.parentElement) : null;
@@ -833,20 +852,31 @@
           9:  [0, 2],                       4: [3, 2],
           8:  [0, 3], 7: [1, 3], 6: [2, 3], 5: [3, 3],
         };
-        const buildSvg = (title, boxes, isRasi) => {
-          const lagnaIdx = data.chart_svg.lagna.sign_idx;
+        const buildSvg = (title, boxes, mode) => {
+          const isBhava = mode === "bhava";
+          const lagnaIdx = mode === "navamsa"
+            ? data.chart_svg.lagna.d9_sign_idx
+            : data.chart_svg.lagna.sign_idx;
+          const centerSub = mode === "navamsa"
+            ? `D9 Lagna: ${data.chart_svg.lagna.d9_sign}`
+            : `${data.chart_svg.lagna.sign} ${data.chart_svg.lagna.deg}°`;
+
           let cells = "";
           for (let s = 0; s < 12; s++) {
             const [col, row] = siPos[s];
             const x = col * 80;
             const y = row * 80;
-            const isLagna = isRasi && s === lagnaIdx;
-            const items = isRasi ? (boxes[String(s)] || []) : (boxes[String(((s - lagnaIdx + 12) % 12) + 1)] || []);
-            const lbl = isRasi ? (isLagna ? "ASC" : "") : `H${((s - lagnaIdx + 12) % 12) + 1}`;
+            const isLagna = !isBhava && s === lagnaIdx;
+            const items = !isBhava
+              ? (boxes[String(s)] || [])
+              : (boxes[String(((s - data.chart_svg.lagna.sign_idx + 12) % 12) + 1)] || []);
+            const lbl = !isBhava
+              ? (isLagna ? "ASC" : "")
+              : `H${((s - data.chart_svg.lagna.sign_idx + 12) % 12) + 1}`;
             const chips = items.map((p, idx) => {
               const py = y + 28 + Math.floor(idx / 2) * 16;
               const px = x + 10 + (idx % 2) * 34;
-              const tip = `${p.name}: ${p.deg}° ${p.sign} | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
+              const tip = `${p.name}: ${p.deg}° ${p.sign} (D9: ${p.d9_sign}) | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
               return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${escapeHtml(tip)}">${p.short}</text>`;
             }).join("");
             cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
@@ -854,12 +884,14 @@
             cells += chips;
           }
           cells += `<text x="160" y="156" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">${title}</text>`;
-          cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${data.chart_svg.lagna.sign} ${data.chart_svg.lagna.deg}°</text>`;
+          cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${centerSub}</text>`;
           return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg></div>`;
         };
+
         chartsWrap.innerHTML =
-          buildSvg("Rasi Chart (D1)", data.chart_svg.rasi_boxes, true) +
-          buildSvg("Bhava Chalit (Placidus)", data.chart_svg.bhava_boxes, false);
+          buildSvg("Rasi Chart (D1)", data.chart_svg.rasi_boxes, "rasi") +
+          buildSvg("Navamsa (D9 / நவாம்சம்)", data.chart_svg.navamsa_boxes, "navamsa") +
+          buildSvg("Bhava Chalit (Placidus)", data.chart_svg.bhava_boxes, "bhava");
 
         chartsWrap.querySelectorAll(".si-planet-chip").forEach(el => {
           el.addEventListener("mouseenter", e => {

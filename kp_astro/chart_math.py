@@ -4,7 +4,7 @@ Core KP Astrological calculations: Swiss Ephemeris positions, Placidus cusps,
 Sign/Star/Sub-Lords, House Significators (Levels A-D), and Cusp Yes/No checks.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import swisseph as swe
 from .constants import (
     AYANAMSA_MAP,
@@ -18,6 +18,21 @@ from .constants import (
     LEVEL_WEIGHTS,
 )
 
+from .constants import (
+    AYANAMSA_MAP,
+    NODE_MAP,
+    SIGN_NAMES,
+    SIGN_LORDS,
+    PLANET_CYCLE,
+    DASHA_YEARS,
+    NAKSHATRA_NAMES,
+    NAK_SPAN,
+    LEVEL_WEIGHTS,
+    TAMIL_WEEKDAYS,
+    THITHI_NAMES,
+    YOGAM_NAMES,
+    KARANAM_MOVABLE,
+)
 
 def get_kp_lords(deg: float) -> dict:
     deg = deg % 360.0
@@ -80,6 +95,73 @@ def compute_kp_chart(birth_cfg: dict, engine_cfg: dict):
 
     return planets, cusps
 
+def compute_birth_panchangam(birth_cfg: dict, sun_deg: float, moon_deg: float, jd_ut: float) -> dict:
+    """Computes Thithi, Vaar (sunrise-based), Nakshatra & Padam, Yogam, and Karanam."""
+    # 1. Vaar (Tamil weekday, switched at local sunrise)
+    geopos = (birth_cfg["lon"], birth_cfg["lat"], 0.0)
+    rsmi = swe.CALC_RISE | swe.BIT_DISC_CENTER
+    # Search sunrise from local midnight of birth date (converted to UTC)
+    local_dt = birth_cfg["datetime"]
+    tz_off = birth_cfg["tz_offset_hours"]
+    midnight_utc = datetime(local_dt.year, local_dt.month, local_dt.day) - timedelta(hours=tz_off)
+    jd_midnight = swe.julday(midnight_utc.year, midnight_utc.month, midnight_utc.day,
+                             midnight_utc.hour + midnight_utc.minute / 60.0)
+    res_flag, tret = swe.rise_trans(jd_midnight, swe.SUN, rsmi, geopos)
+    sunrise_jd = tret[0] if res_flag == 0 else jd_midnight + 0.25
+
+    weekday_idx = local_dt.weekday()  # 0=Mon ... 6=Sun
+    if jd_ut < sunrise_jd:
+        weekday_idx = (weekday_idx - 1) % 7
+    vaar = TAMIL_WEEKDAYS[weekday_idx]
+
+    # 2. Thithi (each = 12° Moon - Sun)
+    diff = (moon_deg - sun_deg) % 360.0
+    thithi_idx = int(diff / 12.0)  # 0..29
+    if thithi_idx == 14:
+        thithi = "Pournami (பௌர்ணமி)"
+        paksha = "Shukla"
+    elif thithi_idx == 29:
+        thithi = "Amavasai (அமாவாசை)"
+        paksha = "Krishna"
+    elif thithi_idx < 14:
+        paksha = "Shukla Paksha (வளர்பிறை)"
+        thithi = f"{paksha} - {THITHI_NAMES[thithi_idx]}"
+    else:
+        paksha = "Krishna Paksha (தேய்பிறை)"
+        thithi = f"{paksha} - {THITHI_NAMES[thithi_idx - 15]}"
+
+    # 3. Nakshatra & Padam (each star = 13°20', each padam = 3°20')
+    nak_span = 40.0 / 3.0
+    padam_span = nak_span / 4.0
+    nak_idx = int(moon_deg / nak_span)
+    padam = int((moon_deg - nak_idx * nak_span) / padam_span) + 1
+    nakshatra_str = f"{NAKSHATRA_NAMES[nak_idx]} - Padam {padam} (பாதம் {padam})"
+
+    # 4. Yogam (each = 13°20' of Sun + Moon)
+    yoga_sum = (sun_deg + moon_deg) % 360.0
+    yoga_idx = int(yoga_sum / nak_span)
+    yogam = YOGAM_NAMES[yoga_idx]
+
+    # 5. Karanam (half of a Thithi = 6° of Moon - Sun, 60 half-thithis in a lunar month)
+    kar_idx = int(diff / 6.0)  # 0..59
+    if kar_idx == 0:
+        karanam = "Kimstughnam (கிம்ஸ்துக்னம்)"
+    elif kar_idx == 57:
+        karanam = "Sakuni (சகுனி)"
+    elif kar_idx == 58:
+        karanam = "Chatushpadam (சதுஷ்பாதம்)"
+    elif kar_idx == 59:
+        karanam = "Nagam (நாகவம்)"
+    else:
+        karanam = KARANAM_MOVABLE[(kar_idx - 1) % 7]
+
+    return {
+        "thithi": thithi,
+        "vaar": vaar,
+        "nakshatra_padam": nakshatra_str,
+        "yogam": yogam,
+        "karanam": karanam,
+    }
 
 def get_bhava(deg: float, cusps: list) -> int:
     for i in range(12):

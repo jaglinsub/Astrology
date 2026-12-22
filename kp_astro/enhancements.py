@@ -12,14 +12,21 @@ from .constants import AYANAMSA_MAP, NODE_MAP, SIGN_NAMES
 from .chart_math import get_kp_lords, get_bhava
 
 
+def _get_navamsa_sign_idx(deg: float) -> int:
+    """Returns 0-11 Rasi index for the D9 Navamsa division (each pada = 3°20')."""
+    return int((deg % 360.0) / (10.0 / 3.0)) % 12
+
+
 def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict) -> dict:
-    """Prepares structured sign- and bhava-grouped data for South Indian SVG rendering."""
+    """Prepares structured sign-, navamsa-, and bhava-grouped data for South Indian SVG rendering."""
     rasi_boxes = {i: [] for i in range(12)}
+    navamsa_boxes = {i: [] for i in range(12)}
     bhava_boxes = {i: [] for i in range(1, 13)}
 
     for p, deg in planets.items():
         info = planet_info[p]
         sign_idx = int((deg % 360.0) / 30.0)
+        d9_sign_idx = _get_navamsa_sign_idx(deg)
         bhava_num = get_bhava(deg, cusps)
         houses = sorted(planet_houses.get(p, set()))
         entry = {
@@ -28,6 +35,7 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
             "deg": round(deg % 30.0, 2),
             "abs_deg": round(deg % 360.0, 4),
             "sign": info["sign"],
+            "d9_sign": SIGN_NAMES[d9_sign_idx],
             "nakshatra": info["nakshatra"],
             "star_lord": info["star_lord"],
             "sub_lord": info["sub_lord"],
@@ -35,11 +43,13 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
             "bhava": bhava_num,
         }
         rasi_boxes[sign_idx].append(entry)
+        navamsa_boxes[d9_sign_idx].append(entry)
         bhava_boxes[bhava_num].append(entry)
 
     # Mark Lagna (Ascendant / Cusp 1)
     lagna_deg = cusps[0] % 360.0
     lagna_sign = int(lagna_deg / 30.0)
+    lagna_d9_sign = _get_navamsa_sign_idx(lagna_deg)
     lagna_lords = get_kp_lords(lagna_deg)
 
     return {
@@ -47,10 +57,13 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
             "deg": round(lagna_deg % 30.0, 2),
             "sign_idx": lagna_sign,
             "sign": lagna_lords["sign"],
+            "d9_sign_idx": lagna_d9_sign,
+            "d9_sign": SIGN_NAMES[lagna_d9_sign],
             "star_lord": lagna_lords["star_lord"],
             "sub_lord": lagna_lords["sub_lord"],
         },
         "rasi_boxes": {str(k): v for k, v in rasi_boxes.items()},
+        "navamsa_boxes": {str(k): v for k, v in navamsa_boxes.items()},
         "bhava_boxes": {str(k): v for k, v in bhava_boxes.items()},
         "cusps": [
             {

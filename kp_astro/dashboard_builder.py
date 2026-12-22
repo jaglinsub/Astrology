@@ -10,6 +10,9 @@ from html import escape
 import webbrowser
 from pathlib import Path
 
+from datetime import timedelta
+import swisseph as swe
+
 from kp_astro.constants import (
     AYANAMSA_MAP,
     DEPTH_NAMES,
@@ -17,6 +20,7 @@ from kp_astro.constants import (
 from kp_astro.chart_math import (
     analyze_kp_significators,
     build_combined_summary,
+    compute_birth_panchangam,
     compute_kp_chart,
     evaluate_cusps_for_preset,
     get_negative_planet_alerts,
@@ -63,6 +67,17 @@ def get_kp_report_data(cfg: dict) -> dict:
     effective_primary_planets = cd_planets if is_cd_fallback else ab_planets
 
     cusp_checks = evaluate_cusps_for_preset(cusp_eval, preset, neg_alerts)
+
+    utc_dt = birth_cfg["datetime"] - timedelta(hours=birth_cfg["tz_offset_hours"])
+    ut_hour = utc_dt.hour + utc_dt.minute / 60.0 + utc_dt.second / 3600.0
+    jd_ut = swe.julday(utc_dt.year, utc_dt.month, utc_dt.day, ut_hour)
+
+    panchangam = compute_birth_panchangam(
+        birth_cfg=birth_cfg,
+        sun_deg=planets["Sooriyan"],
+        moon_deg=planets["Chandra"],
+        jd_ut=jd_ut,
+    )
 
     w_start = query_cfg["window_start"]
     w_end = query_cfg["window_end"]
@@ -228,6 +243,7 @@ def get_kp_report_data(cfg: dict) -> dict:
         "job_profile": job_profile,
         "education_profile": education_profile,
         "body_watchlist_yearly": body_watchlist_yearly,
+        "panchangam": panchangam,
     }
 
 

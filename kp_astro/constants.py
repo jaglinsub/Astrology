@@ -210,3 +210,39 @@ PLANET_INDUSTRIES = {
     "Rahu":     "Multinational Tech/AI, Foreign Trade, Aviation, Research, Unconventional Startups",
     "Ketu":     "Specialized Research, Medicine/Pharma, Spiritual/Wellness, Niche Consulting",
 }
+
+TAMIL_WEEKDAYS = [
+    "Thingal (திங்கள்)",     # Monday
+    "Sevvai (செவ்வாய்)",    # Tuesday
+    "Budhan (புதன்)",        # Wednesday
+    "Viyazhan (வியாழன்)",   # Thursday
+    "Velli (வெள்ளி)",        # Friday
+    "Sani (சனி)",            # Saturday
+    "Gnayiru (ஞாயிறு)",      # Sunday
+]
+
+THITHI_NAMES = [
+    "Prathamai (பிரதமை)", "Dwitiyai (துவிதியை)", "Tritiyai (திருதியை)",
+    "Chaturthi (சதுர்த்தி)", "Panchami (பஞ்சமி)", "Shashti (சஷ்டி)",
+    "Saptami (சப்தமி)", "Ashtami (அஷ்டமி)", "Navami (நவமி)",
+    "Dashami (தசமி)", "Ekadashi (ஏகாதசி)", "Dwadashi (துவாதசி)",
+    "Trayodashi (திரயோதசி)", "Chaturdashi (சதுர்தசி)",
+]
+
+YOGAM_NAMES = [
+    "Vishkambam (விஷ்கம்பம்)", "Preethi (ப்ரீதி)", "Ayushman (ஆயுஷ்மான்)",
+    "Sowbhagyam (சௌபாக்யம்)", "Sobhanam (சோபனம்)", "Athigandam (அதிகண்டம்)",
+    "Sukarmam (சுகர்மம்)", "Dhrithi (திருதி)", "Soolam (சூலம்)",
+    "Kandam (கண்டம்)", "Virutthi (விருத்தி)", "Dhruvam (துருவம்)",
+    "Vyagatham (வியாகாதம்)", "Harshanam (ஹர்ஷணம்)", "Vajram (வஜ்ரம்)",
+    "Siddhi (சித்தி)", "Vyatipatham (வியதிபாதம்)", "Variyan (வரியான்)",
+    "Parigam (பரிகம்)", "Sivam (சிவம்)", "Siddham (சித்தம்)",
+    "Sadhyam (சாத்தியம்)", "Subham (சுபம்)", "Suklam (சுக்லம்)",
+    "Brahma (பிரம்மா)", "Mahendram (மகேந்திரம்)", "Vaidhrithi (வைதிருதி)",
+]
+
+KARANAM_MOVABLE = [
+    "Bavam (பவம்)", "Balavam (பாலவம்)", "Kaulavam (கௌலவம்)",
+    "Taitilam (தைதுலம்)", "Karajai (கரசை)", "Vanijai (வணிசை)",
+    "Bhadra / Vishti (பத்திரை)",
+]
