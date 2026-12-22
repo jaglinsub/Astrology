@@ -60,6 +60,7 @@ def load_config_from_properties(
         "engine": dict(DEFAULT_CONFIG["engine"]),
         "query": dict(DEFAULT_CONFIG["query"]),
         "outlook": dict(DEFAULT_CONFIG["outlook"]),
+        "past_events": dict(DEFAULT_CONFIG["past_events"]),
     }
 
     # Build a case-insensitive map of all sections in the properties file
@@ -136,4 +137,10 @@ def load_config_from_properties(
 
         cfg["outlook"]["yearly_summary_start"] = o.get("yearly_summary_start", "").strip()
 
+    if "past_events" in section_lookup:
+        pe = parser[section_lookup["past_events"]]
+        cfg["past_events"]["years"] = max(1, pe.getint("years", cfg["past_events"]["years"]))
+        cfg["past_events"]["end_year"] = pe.getint("end_year", cfg["past_events"]["end_year"])
+        cfg["past_events"]["dasha_depth"] = max(2, min(4, pe.getint("dasha_depth", cfg["past_events"]["dasha_depth"])))
+        
     return cfg

@@ -51,6 +51,11 @@ DEFAULT_CONFIG = {
         "yearly_summary_years": 5,
         "yearly_summary_start": "",
     },
+    "past_events": {
+        "years": 10,
+        "end_year": 0,      # 0 = current year (or set e.g. 2025)
+        "dasha_depth": 3,   # 3 = Antardasha (recommended for yearly scan)
+    },
 }
 
 # Built-in fallback dictionary if profile sections are not yet in kp_config.properties

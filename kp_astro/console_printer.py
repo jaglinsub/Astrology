@@ -76,3 +76,14 @@ def print_console_report(data: dict) -> None:
                 print("  * BODY-PART SENSITIVITY (CAUTION WATCHLIST):")
                 for w in bv["watchlist"]:
                     print(f"    - {w['span']}: {w['body_parts']}")
+
+
+    pe = data.get("past_events")
+    if pe and pe.get("entries"):
+        print(f"\n=== 8. MAJOR PAST EVENTS ({pe['start_year']}–{pe['end_year']}) ===")
+        for row in pe["entries"]:
+            print(f"\n[{row['year']}] Active: {', '.join(row['chains'])}")
+            for ev in row["positives"]:
+                print(f"  + {ev['label']} ({ev['period']}, {ev['strength_pct']}%) | H{ev['matched_houses']}")
+            for ev in row["negatives"]:
+                print(f"  - {ev['label']} ({ev['period']}, {ev['strength_pct']}%) | H{ev['matched_houses']}")

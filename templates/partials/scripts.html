@@ -68,7 +68,8 @@
         "sec-ayanamsa-diff",
         "sec-outlook",
         "sec-body-watchlist",
-        "sec-yearly-summary"
+        "sec-yearly-summary",
+        "sec-past-events"
       ];
       const navLinks = document.querySelectorAll(".nav-link");
 
@@ -184,7 +185,7 @@
       renderDynamicSections(data);
       renderOutlookSection(myo);
       renderYearlySummary(data.yearly_summary);
-      
+      renderPastEvents(data.past_events);
       renderBodyWatchlist(data.body_watchlist_yearly);
 
       // Clean Only Toggle
@@ -621,6 +622,72 @@
       });
 
       drawCards();
+    }
+  
+  function renderPastEvents(pe) {
+      const sec = document.getElementById("sec-past-events");
+      if (!sec || !pe || !Array.isArray(pe.entries) || !pe.entries.length) {
+        if (sec) sec.style.display = "none";
+        return;
+      }
+      const badge = document.getElementById("nav-badge-past");
+      if (badge) badge.textContent = `${pe.years}Y`;
+      document.getElementById("past-events-title").textContent =
+        `Major Past Events (${pe.start_year}–${pe.end_year})`;
+
+      const pillsEl = document.getElementById("past-events-pills");
+      const gridEl = document.getElementById("past-events-grid");
+      let activeYear = "ALL";
+
+      function draw() {
+        const filtered = activeYear === "ALL"
+          ? pe.entries
+          : pe.entries.filter(e => String(e.year) === String(activeYear));
+
+        gridEl.innerHTML = filtered.map(item => `
+          <div class="profile-tile">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+              <span style="font-size:1.05rem; font-weight:700; color:var(--accent);">${escapeHtml(item.year)}</span>
+              <span style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml((item.chains || [])[0] || "")}</span>
+            </div>
+            <div class="pn-box pos" style="margin-bottom:8px;">
+              <div class="pn-heading">Positive Indicators</div>
+              <ul>
+                ${item.positives.length
+                  ? item.positives.map(p => `<li><strong>${escapeHtml(p.label)}</strong> (${escapeHtml(p.period)}, ${p.strength_pct}%)</li>`).join("")
+                  : "<li>No major positive event triad peaked.</li>"}
+              </ul>
+            </div>
+            <div class="pn-box neg">
+              <div class="pn-heading">Negative / Caution Indicators</div>
+              <ul>
+                ${item.negatives.length
+                  ? item.negatives.map(n => `<li><strong>${escapeHtml(n.label)}</strong> (${escapeHtml(n.period)}, ${n.strength_pct}%)</li>`).join("")
+                  : "<li>No major negative event triad peaked.</li>"}
+              </ul>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      const yearsList = ["ALL", ...pe.entries.map(e => String(e.year))];
+      pillsEl.innerHTML = yearsList.map(yr => `
+        <button type="button" class="filter-btn ${yr === "ALL" ? "active" : ""}" data-pe-yr="${escapeHtml(yr)}">
+          ${yr === "ALL" ? "All Years" : escapeHtml(yr)}
+        </button>
+      `).join("");
+
+      pillsEl.querySelectorAll("[data-pe-yr]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeYear = btn.dataset.peYr;
+          pillsEl.querySelectorAll("[data-pe-yr]").forEach(b => {
+            b.classList.toggle("active", b.dataset.peYr === activeYear);
+          });
+          draw();
+        });
+      });
+
+      draw();
     }
 
   function renderBodyWatchlist(bw) {

@@ -44,7 +44,7 @@ from kp_astro.topic_addons import (
     analyze_job_profile,
     analyze_marriage_partner_profile,
 )
-
+from kp_astro.past_events import build_past_events_report
 
 def get_kp_report_data(cfg: dict) -> dict:
     """Runs the KP analysis and returns a clean JSON-serializable report dictionary."""
@@ -182,6 +182,14 @@ def get_kp_report_data(cfg: dict) -> dict:
         peak_dates=clean_ranked_days,
     )
 
+    past_events = build_past_events_report(
+        birth_cfg=birth_cfg,
+        engine_cfg=engine_cfg,
+        past_cfg=cfg["past_events"],
+        planets=planets,
+        planet_houses=planet_houses,
+    )
+
     partner_profile = None
     job_profile = None
     education_profile = None
@@ -256,6 +264,7 @@ def get_kp_report_data(cfg: dict) -> dict:
         "education_profile": education_profile,
         "body_watchlist_yearly": body_watchlist_yearly,
         "panchangam": panchangam,
+        "past_events": past_events,
     }
 
 
