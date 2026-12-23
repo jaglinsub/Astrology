@@ -142,5 +142,17 @@ def load_config_from_properties(
         cfg["past_events"]["years"] = max(1, pe.getint("years", cfg["past_events"]["years"]))
         cfg["past_events"]["end_year"] = pe.getint("end_year", cfg["past_events"]["end_year"])
         cfg["past_events"]["dasha_depth"] = max(2, min(4, pe.getint("dasha_depth", cfg["past_events"]["dasha_depth"])))
+
+        # New conviction & deduplication knobs
+        cfg["past_events"]["max_pos_per_year"] = max(1, pe.getint("max_pos_per_year", 2))
+        cfg["past_events"]["max_neg_per_year"] = max(1, pe.getint("max_neg_per_year", 2))
+        cfg["past_events"]["min_strength_pct"] = pe.getint("min_strength_pct", 68)
+        cfg["past_events"]["min_confidence"] = pe.get("min_confidence", "HIGH").strip().upper()
+        cfg["past_events"]["strict_triad"] = pe.getboolean("strict_triad", False)
+        cfg["past_events"]["require_csl_promise"] = pe.getboolean("require_csl_promise", True)
+        cfg["past_events"]["suppress_repeat_years"] = pe.getboolean("suppress_repeat_years", True)
+        cfg["past_events"]["repeat_score_delta"] = pe.getint("repeat_score_delta", 12)
+        cfg["past_events"]["life_stage_filter"] = pe.getboolean("life_stage_filter", True)
+        cfg["past_events"]["max_early_life_age"] = pe.getint("max_early_life_age", 30)
         
     return cfg

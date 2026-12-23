@@ -1,10 +1,11 @@
 """
 kp_astro/past_events.py
-Astrologer-grade Major Past Events analyzer using KP Cusp Sub-Lord promise gating
-and classical 12th-house negation triads.
+Astrologer-grade Major Past Events analyzer using KP Cusp Sub-Lord promise gating,
+configurable conviction thresholds, life-stage filtering, and repeat-year suppression.
 """
 
 from datetime import datetime
+from .constants import LEVEL_WEIGHTS
 from .dasha_timing import generate_dasha_periods
 
 # Format: (id, domain, label, primary_cusp, required_houses, min_hits, rationale)
@@ -41,6 +42,9 @@ NEGATIVE_EVENT_RULES = [
     ("bereavement", "Family",        "Family Separation / Major Loss",         2,  {2, 7, 8, 12},  3, "8/12 hits impacting close family houses."),
 ]
 
+EARLY_LIFE_RULE_IDS = {"edu_peak", "edu_exam", "first_job"}
+CONF_RANK = {"HIGH": 3, "MODERATE": 2, "LOW": 1}
+
 
 def _check_cusp_promise(cusp_eval: dict | None, cusp_num: int, req_houses: set) -> bool:
     if not cusp_eval or cusp_num not in cusp_eval:
@@ -49,12 +53,35 @@ def _check_cusp_promise(cusp_eval: dict | None, cusp_num: int, req_houses: set) 
     return len(sig_houses & req_houses) >= 1
 
 
-LEVEL_WEIGHTS = {"A": 6.0, "B": 4.5, "C": 1.5, "D": 1.0}
-
-def _score_rules(active_lords: list, levels: dict, rules: list, cusp_eval: dict | None) -> list:
+def _score_rules(
+    active_lords: list,
+    levels: dict,
+    rules: list,
+    cusp_eval: dict | None,
+    *,
+    strict_triad: bool = False,
+    require_csl_promise: bool = True,
+    min_strength_pct: int = 68,
+    min_confidence: str = "HIGH",
+    native_age: int | None = None,
+    life_stage_filter: bool = True,
+    max_early_life_age: int = 30,
+) -> list:
+    min_conf_rank = CONF_RANK.get(min_confidence.upper(), 3)
     hits = []
+
     for rule_id, domain, label, cusp_num, req_houses, min_hits, rationale in rules:
-        # 1. Compute Level-weighted score for each active lord against required houses
+        # 1. Optional life-stage filter (skip early-life milestones for older ages)
+        if life_stage_filter and native_age is not None and native_age > max_early_life_age:
+            if rule_id in EARLY_LIFE_RULE_IDS:
+                continue
+
+        # 2. Optional hard CSL promise gate
+        csl_ok = _check_cusp_promise(cusp_eval, cusp_num, req_houses)
+        if require_csl_promise and not csl_ok:
+            continue
+
+        # 3. Compute Level-weighted score across active lords
         raw_pts = 0.0
         matched = set()
         for h in req_houses:
@@ -67,20 +94,22 @@ def _score_rules(active_lords: list, levels: dict, rules: list, cusp_eval: dict 
                         matched.add(h)
             raw_pts += best_lvl_pt
 
-        if len(matched) < min_hits:
+        needed = len(req_houses) if strict_triad else min_hits
+        if len(matched) < needed:
             continue
 
-        # 2. Scale against theoretical max (all required houses hit at Level A = 6.0)
+        # 4. Scale against theoretical max (all required houses hit at Level A = 6.0)
         max_pts = len(req_houses) * LEVEL_WEIGHTS["A"]
         pct = (raw_pts / max_pts) * 100.0
-
-        # 3. Gate by Cusp Sub-Lord (CSL) promise
-        csl_ok = _check_cusp_promise(cusp_eval, cusp_num, req_houses)
         if not csl_ok:
             pct *= 0.45
 
         pct = min(99, max(5, round(pct)))
         confidence = "HIGH" if (csl_ok and pct >= 65) else ("MODERATE" if (csl_ok and pct >= 40) else "LOW")
+
+        # 5. Apply conviction filters
+        if pct < min_strength_pct or CONF_RANK[confidence] < min_conf_rank:
+            continue
 
         hits.append({
             "id": rule_id,
@@ -92,9 +121,29 @@ def _score_rules(active_lords: list, levels: dict, rules: list, cusp_eval: dict 
             "detail": rationale,
         })
 
-    conf_rank = {"HIGH": 3, "MODERATE": 2, "LOW": 1}
-    hits.sort(key=lambda x: (-conf_rank[x["confidence"]], -x["strength_pct"], x["label"]))
+    hits.sort(key=lambda x: (-CONF_RANK[x["confidence"]], -x["strength_pct"], x["label"]))
     return hits
+
+
+def _filter_repeats(
+    candidates: list,
+    prev_year_scores: dict,
+    max_items: int,
+    suppress_repeats: bool,
+    repeat_score_delta: int,
+) -> list:
+    if not suppress_repeats:
+        return candidates[:max_items]
+
+    filtered = []
+    for ev in candidates:
+        prev_pct = prev_year_scores.get(ev["id"])
+        if prev_pct is None or ev["strength_pct"] >= prev_pct + repeat_score_delta:
+            filtered.append(ev)
+        if len(filtered) >= max_items:
+            break
+    return filtered
+
 
 def build_past_events_report(
     birth_cfg: dict,
@@ -105,7 +154,7 @@ def build_past_events_report(
     cusp_eval: dict | None = None,
     levels: dict | None = None,
 ) -> dict:
-    """Builds a year-by-year list of major Positive and Negative KP past events with CSL gating."""
+    """Builds a crisp, high-conviction year-by-year list of major KP past events."""
     years_count = max(1, int(past_cfg.get("years", 10)))
     end_year = int(past_cfg.get("end_year") or 0)
     if end_year <= 0:
@@ -113,6 +162,19 @@ def build_past_events_report(
     start_year = end_year - years_count + 1
     depth = max(2, min(4, int(past_cfg.get("dasha_depth", 3))))
 
+    # Configurable conviction & deduplication knobs
+    max_pos = max(1, int(past_cfg.get("max_pos_per_year", 2)))
+    max_neg = max(1, int(past_cfg.get("max_neg_per_year", 2)))
+    min_strength_pct = int(past_cfg.get("min_strength_pct", 68))
+    min_confidence = str(past_cfg.get("min_confidence", "HIGH"))
+    strict_triad = bool(past_cfg.get("strict_triad", False))
+    require_csl_promise = bool(past_cfg.get("require_csl_promise", True))
+    suppress_repeats = bool(past_cfg.get("suppress_repeat_years", True))
+    repeat_score_delta = int(past_cfg.get("repeat_score_delta", 12))
+    life_stage_filter = bool(past_cfg.get("life_stage_filter", True))
+    max_early_life_age = int(past_cfg.get("max_early_life_age", 30))
+
+    birth_year = birth_cfg["datetime"].year
     span_start = datetime(start_year, 1, 1)
     span_end = datetime(end_year, 12, 31)
 
@@ -126,9 +188,13 @@ def build_past_events_report(
     )
 
     entries = []
+    prev_pos_scores = {}
+    prev_neg_scores = {}
+
     for yr in range(start_year, end_year + 1):
         yr_start = datetime(yr, 1, 1)
         yr_end = datetime(yr, 12, 31)
+        native_age = yr - birth_year
 
         pos_map = {}
         neg_map = {}
@@ -141,26 +207,38 @@ def build_past_events_report(
                 continue
 
             active_lords = chain[1:] if len(chain) > 1 else chain
-            active_houses = set()
-            for lord in active_lords:
-                active_houses.update(planet_houses.get(lord, set()))
-
             chain_str = "-".join(chain)
             if len(dominant_chains) < 3 and chain_str not in dominant_chains:
                 dominant_chains.append(chain_str)
 
-            for ev in _score_rules(active_lords, levels or {}, POSITIVE_EVENT_RULES, cusp_eval):
+            score_kwargs = dict(
+                strict_triad=strict_triad,
+                require_csl_promise=require_csl_promise,
+                min_strength_pct=min_strength_pct,
+                min_confidence=min_confidence,
+                native_age=native_age,
+                life_stage_filter=life_stage_filter,
+                max_early_life_age=max_early_life_age,
+            )
+
+            for ev in _score_rules(active_lords, levels or {}, POSITIVE_EVENT_RULES, cusp_eval, **score_kwargs):
                 prev = pos_map.get(ev["id"])
                 if not prev or ev["strength_pct"] > prev["strength_pct"]:
                     pos_map[ev["id"]] = {**ev, "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}", "chain": chain_str}
 
-            for ev in _score_rules(active_lords, levels or {}, NEGATIVE_EVENT_RULES, cusp_eval):
+            for ev in _score_rules(active_lords, levels or {}, NEGATIVE_EVENT_RULES, cusp_eval, **score_kwargs):
                 prev = neg_map.get(ev["id"])
                 if not prev or ev["strength_pct"] > prev["strength_pct"]:
                     neg_map[ev["id"]] = {**ev, "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}", "chain": chain_str}
 
-        positives = sorted(pos_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))[:5]
-        negatives = sorted(neg_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))[:5]
+        pos_sorted = sorted(pos_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))
+        neg_sorted = sorted(neg_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))
+
+        positives = _filter_repeats(pos_sorted, prev_pos_scores, max_pos, suppress_repeats, repeat_score_delta)
+        negatives = _filter_repeats(neg_sorted, prev_neg_scores, max_neg, suppress_repeats, repeat_score_delta)
+
+        prev_pos_scores = {ev["id"]: ev["strength_pct"] for ev in positives}
+        prev_neg_scores = {ev["id"]: ev["strength_pct"] for ev in negatives}
 
         entries.append({
             "year": yr,
