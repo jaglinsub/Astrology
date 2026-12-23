@@ -188,6 +188,8 @@ def get_kp_report_data(cfg: dict) -> dict:
         past_cfg=cfg["past_events"],
         planets=planets,
         planet_houses=planet_houses,
+        cusp_eval=cusp_eval,
+        levels=levels,
     )
 
     partner_profile = None
