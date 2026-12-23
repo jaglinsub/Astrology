@@ -1,3 +1,14 @@
+=== FILE: codebasebundle.py ===
+
+from pathlib import Path
+out = []
+for p in sorted(Path('.').rglob('*')):
+    if p.is_file() and p.suffix in {'.py', '.html', '.css'} and '__pycache__' not in p.parts and not p.name.startswith('kp_report_out'):
+        out.append(f'=== FILE: {p} ===\n' + p.read_text(encoding='utf-8', errors='replace') + '\n')
+Path('codebase_bundle.txt').write_text('\n'.join(out), encoding='utf-8')
+print('Created codebase_bundle.txt with', len(out), 'files')
+
+
 === FILE: kp_astro/__init__.py ===
 """
 kp_astro — Modular KP Astrology Calculation & Dashboard Package
@@ -366,6 +377,7 @@ def load_config_from_properties(
         "engine": dict(DEFAULT_CONFIG["engine"]),
         "query": dict(DEFAULT_CONFIG["query"]),
         "outlook": dict(DEFAULT_CONFIG["outlook"]),
+        "past_events": dict(DEFAULT_CONFIG["past_events"]),
     }
 
     # Build a case-insensitive map of all sections in the properties file
@@ -442,6 +454,12 @@ def load_config_from_properties(
 
         cfg["outlook"]["yearly_summary_start"] = o.get("yearly_summary_start", "").strip()
 
+    if "past_events" in section_lookup:
+        pe = parser[section_lookup["past_events"]]
+        cfg["past_events"]["years"] = max(1, pe.getint("years", cfg["past_events"]["years"]))
+        cfg["past_events"]["end_year"] = pe.getint("end_year", cfg["past_events"]["end_year"])
+        cfg["past_events"]["dasha_depth"] = max(2, min(4, pe.getint("dasha_depth", cfg["past_events"]["dasha_depth"])))
+        
     return cfg
 
 
@@ -526,6 +544,17 @@ def print_console_report(data: dict) -> None:
                     print(f"    - {w['span']}: {w['body_parts']}")
 
 
+    pe = data.get("past_events")
+    if pe and pe.get("entries"):
+        print(f"\n=== 8. MAJOR PAST EVENTS ({pe['start_year']}–{pe['end_year']}) ===")
+        for row in pe["entries"]:
+            print(f"\n[{row['year']}] Active: {', '.join(row['chains'])}")
+            for ev in row["positives"]:
+                print(f"  + {ev['label']} ({ev['period']}, {ev['strength_pct']}%) | H{ev['matched_houses']}")
+            for ev in row["negatives"]:
+                print(f"  - {ev['label']} ({ev['period']}, {ev['strength_pct']}%) | H{ev['matched_houses']}")
+
+
 === FILE: kp_astro/constants.py ===
 """
 kp_astro/constants.py
@@ -579,6 +608,11 @@ DEFAULT_CONFIG = {
         "outlook_topics": "all",
         "yearly_summary_years": 5,
         "yearly_summary_start": "",
+    },
+    "past_events": {
+        "years": 10,
+        "end_year": 0,      # 0 = current year (or set e.g. 2025)
+        "dasha_depth": 3,   # 3 = Antardasha (recommended for yearly scan)
     },
 }
 
@@ -1019,6 +1053,12 @@ from pathlib import Path
 from datetime import timedelta
 import swisseph as swe
 
+from kp_astro.enhancements import (
+    build_chart_svg_data,
+    compute_ayanamsa_diff,
+    compute_current_transit_planets,
+    compute_transits_and_rp,
+)
 from kp_astro.constants import (
     AYANAMSA_MAP,
     DEPTH_NAMES,
@@ -1044,7 +1084,7 @@ from kp_astro.topic_addons import (
     analyze_job_profile,
     analyze_marriage_partner_profile,
 )
-
+from kp_astro.past_events import build_past_events_report
 
 def get_kp_report_data(cfg: dict) -> dict:
     """Runs the KP analysis and returns a clean JSON-serializable report dictionary."""
@@ -1083,6 +1123,13 @@ def get_kp_report_data(cfg: dict) -> dict:
         sun_deg=planets["Sooriyan"],
         moon_deg=planets["Chandra"],
         jd_ut=jd_ut,
+    )
+
+    t_planets, t_as_of = compute_current_transit_planets(engine_cfg)
+    chart_svg = build_chart_svg_data(
+        planets, cusps, planet_info, planet_houses,
+        transit_planets=t_planets,
+        transit_as_of=t_as_of,
     )
 
     w_start = query_cfg["window_start"]
@@ -1175,6 +1222,16 @@ def get_kp_report_data(cfg: dict) -> dict:
         peak_dates=clean_ranked_days,
     )
 
+    past_events = build_past_events_report(
+        birth_cfg=birth_cfg,
+        engine_cfg=engine_cfg,
+        past_cfg=cfg["past_events"],
+        planets=planets,
+        planet_houses=planet_houses,
+        cusp_eval=cusp_eval,
+        levels=levels,
+    )
+
     partner_profile = None
     job_profile = None
     education_profile = None
@@ -1204,9 +1261,8 @@ def get_kp_report_data(cfg: dict) -> dict:
             cusp_eval=cusp_eval,
         )
 
-    from .enhancements import build_chart_svg_data, compute_transits_and_rp, compute_ayanamsa_diff
     _enh_data = {
-        "chart_svg": build_chart_svg_data(planets, cusps, planet_info, planet_houses),
+        "chart_svg": chart_svg,
         "transits_rp": compute_transits_and_rp(birth_cfg, engine_cfg, cusps),
         "ayanamsa_diff": compute_ayanamsa_diff(birth_cfg, engine_cfg),
     }
@@ -1250,6 +1306,7 @@ def get_kp_report_data(cfg: dict) -> dict:
         "education_profile": education_profile,
         "body_watchlist_yearly": body_watchlist_yearly,
         "panchangam": panchangam,
+        "past_events": past_events,
     }
 
 
@@ -1434,19 +1491,47 @@ Modular enhancements for the KP Astrology Engine:
   - #5 KP vs. Lahiri Ayanamsa Cusp Sub-Lord Diff
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import swisseph as swe
 
 from .constants import AYANAMSA_MAP, NODE_MAP, SIGN_NAMES
 from .chart_math import get_kp_lords, get_bhava
 
+def compute_current_transit_planets(engine_cfg: dict) -> tuple[dict, str]:
+    """Computes current UTC sidereal planet longitudes for Gochara overlay."""
+    swe.set_sid_mode(AYANAMSA_MAP[engine_cfg["ayanamsa"]], 0, 0)
+    now_utc = datetime.now(timezone.utc)
+    ut_hour = now_utc.hour + now_utc.minute / 60.0 + now_utc.second / 3600.0
+    jd_ut = swe.julday(now_utc.year, now_utc.month, now_utc.day, ut_hour)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    planet_ids = {
+        "Sooriyan": swe.SUN,
+        "Chandra": swe.MOON,
+        "Sevvai": swe.MARS,
+        "Budhan": swe.MERCURY,
+        "Guru": swe.JUPITER,
+        "Sukran": swe.VENUS,
+        "Shani": swe.SATURN,
+        "Rahu": NODE_MAP[engine_cfg["node_type"]],
+    }
+    t_planets = {}
+    for name, pid in planet_ids.items():
+        pos, _ = swe.calc_ut(jd_ut, pid, flags)
+        t_planets[name] = pos[0] % 360.0
+    t_planets["Ketu"] = (t_planets["Rahu"] + 180.0) % 360.0
+
+    # Format timestamp in IST (UTC+5:30) or UTC label
+    ist_dt = now_utc + timedelta(hours=5, minutes=30)
+    return t_planets, ist_dt.strftime("%Y-%m-%d %H:%M IST")
 
 def _get_navamsa_sign_idx(deg: float) -> int:
     """Returns 0-11 Rasi index for the D9 Navamsa division (each pada = 3°20')."""
     return int((deg % 360.0) / (10.0 / 3.0)) % 12
 
 
-def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict) -> dict:
+def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_houses: dict, transit_planets: dict | None = None,
+    transit_as_of: str = "",) -> dict:
     """Prepares structured sign-, navamsa-, and bhava-grouped data for South Indian SVG rendering."""
     rasi_boxes = {i: [] for i in range(12)}
     navamsa_boxes = {i: [] for i in range(12)}
@@ -1475,6 +1560,21 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
         navamsa_boxes[d9_sign_idx].append(entry)
         bhava_boxes[bhava_num].append(entry)
 
+    transit_rasi_boxes = {i: [] for i in range(12)}
+    if transit_planets:
+        for p, deg in transit_planets.items():
+            t_info = get_kp_lords(deg)
+            t_sign_idx = int((deg % 360.0) / 30.0)
+            transit_rasi_boxes[t_sign_idx].append({
+                "name": p,
+                "short": p[:2].upper() if p != "Sooriyan" else "Su",
+                "deg": round(deg % 30.0, 2),
+                "sign": t_info["sign"],
+                "nakshatra": t_info["nakshatra"],
+                "star_lord": t_info["star_lord"],
+                "sub_lord": t_info["sub_lord"],
+            })
+
     # Mark Lagna (Ascendant / Cusp 1)
     lagna_deg = cusps[0] % 360.0
     lagna_sign = int(lagna_deg / 30.0)
@@ -1494,6 +1594,8 @@ def build_chart_svg_data(planets: dict, cusps: list, planet_info: dict, planet_h
         "rasi_boxes": {str(k): v for k, v in rasi_boxes.items()},
         "navamsa_boxes": {str(k): v for k, v in navamsa_boxes.items()},
         "bhava_boxes": {str(k): v for k, v in bhava_boxes.items()},
+        "transit_rasi_boxes": {str(k): v for k, v in transit_rasi_boxes.items()},
+        "transit_as_of": transit_as_of,
         "cusps": [
             {
                 "cusp": i + 1,
@@ -2404,6 +2506,258 @@ def build_yearly_summary(
     }
 
 
+=== FILE: kp_astro/past_events.py ===
+from datetime import datetime
+from kp_astro.chart_math import compute_kp_chart, analyze_kp_significators
+from kp_astro.dasha_timing import generate_dasha_periods
+
+# =====================================================================
+# EVENT THEME DEFINITIONS (House Triads & Negative Houses)
+# =====================================================================
+EVENT_THEMES = {
+    "country_move": {
+        "label": "Country Move / Foreign Relocation",
+        "polarity": "positive",
+        "cusp": 12,
+        "target_houses": {3, 9, 12},
+        "neg_houses": {2, 4, 11},
+        "min_hits": 2,
+    },
+    "marriage": {
+        "label": "Marriage / Partnership",
+        "polarity": "positive",
+        "cusp": 7,
+        "target_houses": {2, 7, 11},
+        "neg_houses": {1, 6, 10},
+        "min_hits": 1,  # Relaxed from 3: real charts often show partial promise (e.g. [11] via Sub-Lord Star)
+    },
+    "child_birth": {
+        "label": "Child Birth",
+        "polarity": "positive",
+        "cusp": 5,
+        "target_houses": {2, 5, 11},
+        "neg_houses": {1, 4, 10},
+        "min_hits": 1,
+    },
+    "job_career_growth": {
+        "label": "Job / Career Growth",
+        "polarity": "positive",
+        "cusp": 10,
+        "target_houses": {2, 6, 10, 11},
+        "neg_houses": {5, 8, 12},
+        "min_hits": 2,
+    },
+    "legal_shock_defamation": {
+        "label": "Legal / Defamation / Sudden Shock",
+        "polarity": "negative",
+        "cusp": 8,
+        "target_houses": {6, 8, 10, 12},
+        "neg_houses": set(),
+        "min_hits": 3,
+    },
+    "finance_loss_crisis": {
+        "label": "Financial Loss / Obstacle",
+        "polarity": "negative",
+        "cusp": 8,
+        "target_houses": {5, 8, 12},
+        "neg_houses": set(),
+        "min_hits": 2,
+    },
+}
+
+
+# =====================================================================
+# 1. YEARLY DOMINANT THEME ENGINE (Positive & Negative Life Events)
+# =====================================================================
+def generate_yearly_past_events(
+    birth_cfg: dict,
+    engine_cfg: dict,
+    start_year: int,
+    end_year: int,
+    planet_houses: dict = None,
+    cusp_eval: dict = None,
+) -> list:
+    """
+    Evaluates each year between start_year and end_year (inclusive)
+    using mid-year (Jul 1) Dasha-Bhukti-Antardasha-Sookshma activations
+    and Cusp Sub-Lord promise checks.
+    """
+    if planet_houses is None or cusp_eval is None:
+        planets, cusps = compute_kp_chart(birth_cfg, engine_cfg)
+        _, _, planet_houses, cusp_eval = analyze_kp_significators(planets, cusps)
+    else:
+        planets, _ = compute_kp_chart(birth_cfg, engine_cfg)
+
+    yearly_results = []
+    for year in range(start_year, end_year + 1):
+        probe_dt = datetime(year, 7, 1, 12, 0, 0)
+        periods = generate_dasha_periods(
+            birth_cfg["datetime"],
+            planets["Chandra"],
+            engine_cfg["year_days"],
+            probe_dt,
+            probe_dt,
+            max_depth=4,
+        )
+        chain = periods[0][0] if periods else []
+        lower_lords = chain[1:] if len(chain) > 1 else chain
+        active_houses = sorted({h for lord in lower_lords for h in planet_houses.get(lord, set())})
+        active_set = set(active_houses)
+
+        positive_matches = []
+        negative_matches = []
+
+        for key, rule in EVENT_THEMES.items():
+            target_h = rule["target_houses"]
+            neg_h = rule["neg_houses"]
+            cusp_num = rule["cusp"]
+
+            c = cusp_eval[cusp_num]
+            csl_houses = set(c["signifies_houses"])
+            csl_hits = sorted(csl_houses & target_h)
+            csl_neg_hits = sorted(csl_houses & neg_h)
+            dasha_hits = sorted(active_set & target_h)
+
+            # Skip if neither Dasha nor Cusp Sub-Lord meets the relaxed threshold
+            if len(dasha_hits) < rule["min_hits"] or len(csl_hits) == 0:
+                continue
+
+            # Weighted score: active Dasha hits + Cusp Sub-Lord promise bonus - mild obstacle penalty
+            score = (len(dasha_hits) * 25.0) + (len(csl_hits) * 15.0) - (len(csl_neg_hits) * 5.0)
+            score = max(0.0, round(score, 1))
+
+            entry = {
+                "theme": key,
+                "label": rule["label"],
+                "cusp": cusp_num,
+                "sub_lord": c["sub_lord"],
+                "sub_lord_star": c["sub_lord_star"],
+                "dasha_hits": dasha_hits,
+                "csl_hits": csl_hits,
+                "csl_neg_hits": csl_neg_hits,
+                "score": score,
+                "verdict": (
+                    "Clean Promise"
+                    if not csl_neg_hits
+                    else f"Promise with Delay/Obstacles (Neg {csl_neg_hits})"
+                ),
+            }
+
+            if rule["polarity"] == "positive":
+                positive_matches.append(entry)
+            else:
+                negative_matches.append(entry)
+
+        positive_matches.sort(key=lambda x: -x["score"])
+        negative_matches.sort(key=lambda x: -x["score"])
+
+        yearly_results.append({
+            "year": year,
+            "dasha_chain": " - ".join(chain),
+            "active_houses": active_houses,
+            "dominant_positive": positive_matches[0] if positive_matches else None,
+            "dominant_negative": negative_matches[0] if negative_matches else None,
+            "all_positive": positive_matches,
+            "all_negative": negative_matches,
+        })
+
+    return yearly_results
+
+
+# =====================================================================
+# 2. OPTIONAL REAL-EVENTS BACK-TEST (Birth Time Rectification Check)
+# =====================================================================
+def evaluate_known_events(
+    birth_cfg: dict,
+    engine_cfg: dict,
+    known_events: list,
+) -> list:
+    """
+    Back-tests a list of real-world events against a specific birth time.
+    Each item in known_events: (date_str 'YYYY-MM-DD', label, cusp_num, target_houses_set)
+    """
+    planets, cusps = compute_kp_chart(birth_cfg, engine_cfg)
+    _, _, planet_houses, cusp_eval = analyze_kp_significators(planets, cusps)
+
+    results = []
+    for dt_str, label, cusp_num, target_h in known_events:
+        ev_dt = datetime.strptime(dt_str, "%Y-%m-%d")
+        periods = generate_dasha_periods(
+            birth_cfg["datetime"],
+            planets["Chandra"],
+            engine_cfg["year_days"],
+            ev_dt,
+            ev_dt,
+            max_depth=4,
+        )
+        chain = periods[0][0] if periods else []
+        lower_lords = chain[1:] if len(chain) > 1 else chain
+        active_h = sorted({h for lord in lower_lords for h in planet_houses.get(lord, set())})
+        dasha_hits = sorted(set(active_h) & target_h)
+
+        c = cusp_eval[cusp_num]
+        csl_hits = sorted(set(c["signifies_houses"]) & target_h)
+
+        results.append({
+            "date": dt_str,
+            "label": label,
+            "cusp": cusp_num,
+            "sub_lord": c["sub_lord"],
+            "sub_lord_star": c["sub_lord_star"],
+            "signifies_houses": c["signifies_houses"],
+            "csl_hits": csl_hits,
+            "dasha_chain": " - ".join(chain),
+            "active_houses": active_h,
+            "dasha_hits": dasha_hits,
+            "matched": bool(csl_hits) and bool(dasha_hits),
+        })
+
+    return results
+
+def build_past_events_report(
+    birth_cfg: dict,
+    engine_cfg: dict,
+    past_cfg: dict = None,
+    planets: dict = None,
+    planet_houses: dict = None,
+    cusp_eval: dict = None,
+    levels: dict = None,
+    known_events: list = None,
+) -> dict:
+    """
+    Matches the exact call signature in kp_astro/dashboard_builder.py.
+    """
+    past_cfg = past_cfg or {}
+    now_year = datetime.now().year
+    start_year = int(past_cfg.get("start_year", past_cfg.get("past_events_start_year", now_year - 10)))
+    end_year = int(past_cfg.get("end_year", past_cfg.get("past_events_end_year", now_year)))
+
+    # If dashboard_builder.py didn't pass computed tables, compute them on the fly
+    if planets is None or planet_houses is None or cusp_eval is None or levels is None:
+        planets, cusps = compute_kp_chart(birth_cfg, engine_cfg)
+        _, levels, planet_houses, cusp_eval = analyze_kp_significators(planets, cusps)
+
+    yearly = generate_yearly_past_events(
+        birth_cfg=birth_cfg,
+        engine_cfg=engine_cfg,
+        start_year=start_year,
+        end_year=end_year,
+        planet_houses=planet_houses,
+        cusp_eval=cusp_eval,
+    )
+
+    report = {
+        "start_year": start_year,
+        "end_year": end_year,
+        "yearly": yearly,
+        "events": yearly,  # Alias for compatibility
+    }
+
+    if known_events:
+        report["backtest"] = evaluate_known_events(birth_cfg, engine_cfg, known_events)
+
+    return report
+
 === FILE: kp_astro/topic_addons.py ===
 import re
 """
@@ -3140,6 +3494,18 @@ if __name__ == "__main__":
   <div id="yearly-summary-grid" class="profile-grid-3"></div>
 </section>
 
+<!-- Major Past Events (Configurable N Years) -->
+<section class="card" id="sec-past-events">
+  <div class="card-header">
+    <div>
+      <div class="card-title" id="past-events-title">Major Past Events</div>
+      <div class="card-sub">Year-by-year KP positive &amp; negative life event indicators based on active Dasha house combinations</div>
+    </div>
+    <div id="past-events-pills" class="filter-bar"></div>
+  </div>
+  <div id="past-events-grid" class="profile-grid-3"></div>
+</section>
+
 <!-- Peak Windows Score Trajectory & Planet Strength Scores -->
     <div class="grid-2">
       <div class="card" style="margin-bottom: 0;">
@@ -3423,7 +3789,8 @@ if __name__ == "__main__":
         "sec-ayanamsa-diff",
         "sec-outlook",
         "sec-body-watchlist",
-        "sec-yearly-summary"
+        "sec-yearly-summary",
+        "sec-past-events"
       ];
       const navLinks = document.querySelectorAll(".nav-link");
 
@@ -3539,7 +3906,7 @@ if __name__ == "__main__":
       renderDynamicSections(data);
       renderOutlookSection(myo);
       renderYearlySummary(data.yearly_summary);
-      
+      renderPastEvents(data.past_events);
       renderBodyWatchlist(data.body_watchlist_yearly);
 
       // Clean Only Toggle
@@ -3977,6 +4344,72 @@ if __name__ == "__main__":
 
       drawCards();
     }
+  
+  function renderPastEvents(pe) {
+      const sec = document.getElementById("sec-past-events");
+      if (!sec || !pe || !Array.isArray(pe.entries) || !pe.entries.length) {
+        if (sec) sec.style.display = "none";
+        return;
+      }
+      const badge = document.getElementById("nav-badge-past");
+      if (badge) badge.textContent = `${pe.years}Y`;
+      document.getElementById("past-events-title").textContent =
+        `Major Past Events (${pe.start_year}–${pe.end_year})`;
+
+      const pillsEl = document.getElementById("past-events-pills");
+      const gridEl = document.getElementById("past-events-grid");
+      let activeYear = "ALL";
+
+      function draw() {
+        const filtered = activeYear === "ALL"
+          ? pe.entries
+          : pe.entries.filter(e => String(e.year) === String(activeYear));
+
+        gridEl.innerHTML = filtered.map(item => `
+          <div class="profile-tile">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+              <span style="font-size:1.05rem; font-weight:700; color:var(--accent);">${escapeHtml(item.year)}</span>
+              <span style="font-size:0.72rem; color:var(--text-muted);">${escapeHtml((item.chains || [])[0] || "")}</span>
+            </div>
+            <div class="pn-box pos" style="margin-bottom:8px;">
+              <div class="pn-heading">Positive Indicators</div>
+              <ul>
+                ${item.positives.length
+                  ? item.positives.map(p => `<li><strong>${escapeHtml(p.label)}</strong> (${escapeHtml(p.period)}, ${p.strength_pct}%)</li>`).join("")
+                  : "<li>No major positive event triad peaked.</li>"}
+              </ul>
+            </div>
+            <div class="pn-box neg">
+              <div class="pn-heading">Negative / Caution Indicators</div>
+              <ul>
+                ${item.negatives.length
+                  ? item.negatives.map(n => `<li><strong>${escapeHtml(n.label)}</strong> (${escapeHtml(n.period)}, ${n.strength_pct}%)</li>`).join("")
+                  : "<li>No major negative event triad peaked.</li>"}
+              </ul>
+            </div>
+          </div>
+        `).join("");
+      }
+
+      const yearsList = ["ALL", ...pe.entries.map(e => String(e.year))];
+      pillsEl.innerHTML = yearsList.map(yr => `
+        <button type="button" class="filter-btn ${yr === "ALL" ? "active" : ""}" data-pe-yr="${escapeHtml(yr)}">
+          ${yr === "ALL" ? "All Years" : escapeHtml(yr)}
+        </button>
+      `).join("");
+
+      pillsEl.querySelectorAll("[data-pe-yr]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeYear = btn.dataset.peYr;
+          pillsEl.querySelectorAll("[data-pe-yr]").forEach(b => {
+            b.classList.toggle("active", b.dataset.peYr === activeYear);
+          });
+          draw();
+        });
+      });
+
+      draw();
+    }
 
   function renderBodyWatchlist(bw) {
       const sec = document.getElementById("sec-body-watchlist");
@@ -4228,19 +4661,46 @@ if __name__ == "__main__":
             const lbl = !isBhava
               ? (isLagna ? "ASC" : "")
               : `H${((s - data.chart_svg.lagna.sign_idx + 12) % 12) + 1}`;
+
+            // --- (1) REPLACE your existing `const chips = ...` block with this ---
+            // (Slightly tighter y-spacing so natal planets stay in the upper half of the box)
             const chips = items.map((p, idx) => {
-              const py = y + 28 + Math.floor(idx / 2) * 16;
-              const px = x + 10 + (idx % 2) * 34;
-              const tip = `${p.name}: ${p.deg}° ${p.sign} (D9: ${p.d9_sign}) | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
+              const py = y + 28 + Math.floor(idx / 2) * 14;
+              const px = x + 8 + (idx % 2) * 34;
+              const tip = `[NATAL] ${p.name}: ${p.deg}° ${p.sign} (D9: ${p.d9_sign}) | ${p.nakshatra} | Star: ${p.star_lord} | Sub: ${p.sub_lord} | H: [${p.houses.join(",")}]`;
               return `<text x="${px}" y="${py}" class="si-planet-chip" data-tip="${escapeHtml(tip)}">${p.short}</text>`;
             }).join("");
+
+            // --- (2) ADD right below `chips` and right above `cells += <rect...` ---
+            let transitChips = "";
+            if (mode === "rasi" && data.chart_svg.transit_rasi_boxes) {
+              const tItems = data.chart_svg.transit_rasi_boxes[String(s)] || [];
+              transitChips = tItems.map((t, idx) => {
+                const ty = y + 60 + Math.floor(idx / 3) * 11;
+                const tx = x + 6 + (idx % 3) * 24;
+                const tip = `[TRANSIT ${data.chart_svg.transit_as_of}] ${t.name}: ${t.deg}° ${t.sign} | ${t.nakshatra} | Star: ${t.star_lord} | Sub: ${t.sub_lord}`;
+                return `<text x="${tx}" y="${ty}" class="si-transit-chip" data-tip="${escapeHtml(tip)}">${t.short}*</text>`;
+              }).join("");
+            }
+
             cells += `<rect x="${x}" y="${y}" width="80" height="80" class="si-cell ${isLagna ? "si-cell-lagna" : ""}" />`;
             if (lbl) cells += `<text x="${x + 6}" y="${y + 13}" class="si-cusp-lbl">${lbl}</text>`;
-            cells += chips;
+            cells += chips + transitChips; // <-- (2b) CHANGE `cells += chips;` to `cells += chips + transitChips;`
           }
+
           cells += `<text x="160" y="156" text-anchor="middle" fill="var(--accent)" font-size="13" font-weight="700">${title}</text>`;
           cells += `<text x="160" y="174" text-anchor="middle" fill="var(--text-muted)" font-size="10">${centerSub}</text>`;
-          return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg></div>`;
+
+          // --- (3) ADD right before the `return` line ---
+          const legendHtml = mode === "rasi" && data.chart_svg.transit_as_of
+            ? `<div class="si-legend">
+                 <span class="si-legend-item"><span class="si-dot si-dot-natal"></span>Natal (Birth)</span>
+                 <span class="si-legend-item"><span class="si-dot si-dot-transit"></span>Transit* (${escapeHtml(data.chart_svg.transit_as_of)})</span>
+               </div>`
+            : "";
+
+          // --- (3b) APPEND `${legendHtml}` right after `</svg>` ---
+          return `<div class="si-chart-wrap"><div class="si-chart-title">${title}</div><svg viewBox="0 0 320 320" class="si-svg">${cells}</svg>${legendHtml}</div>`;
         };
 
         chartsWrap.innerHTML =
@@ -4426,6 +4886,10 @@ document.addEventListener("click", function(e) {
         <a class="nav-link" href="#sec-yearly-summary">
           <span>Yearly Summary</span>
           <span class="nav-count" id="nav-badge-yearly">5Y</span>
+        </a>
+        <a class="nav-link" href="#sec-past-events">
+          <span>Major Past Events</span>
+          <span class="nav-count" id="nav-badge-past">10Y</span>
         </a>
         <a class="nav-link" href="#sec-timeline">
           <span>Dasha Timeline</span>
@@ -5432,5 +5896,39 @@ document.addEventListener("click", function(e) {
   font-size: 0.85rem;
   font-weight: 600;
   color: var(--text);
+}
+
+/* === Transit (Gochara) Overlay & Legend === */
+.si-transit-chip {
+  font-size: 9px;
+  font-weight: 700;
+  fill: #0d9488; /* Teal for current transit */
+  cursor: pointer;
+}
+.si-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+.si-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.si-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.si-dot-natal {
+  background: var(--text, #1e293b);
+}
+.si-dot-transit {
+  background: #0d9488;
 }
 
