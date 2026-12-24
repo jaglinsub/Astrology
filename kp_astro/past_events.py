@@ -47,6 +47,38 @@ NEGATIVE_EVENT_RULES = [
 EARLY_LIFE_RULE_IDS = {"edu_peak", "edu_exam", "first_job"}
 CONF_RANK = {"HIGH": 3, "MODERATE": 2, "LOW": 1}
 
+TROUBLE_QUALIFIERS = {
+    "legal": [
+        ({10, 8},  "Workplace / Authority Friction or Reputational Hit"),
+        ({6, 12},  "Formal Complaint, Tax/Audit Notice, or Compliance Fine"),
+        ({7, 6},   "Contractual, Partner, or Client Dispute"),
+        ({4, 8},   "Property, Vehicle, or Domestic Legal Issue"),
+        ({2, 8},   "Financial Claim, Recovery Notice, or Penalty"),
+        ({3, 6},   "Documentation, Written Notice, or Filing Dispute"),
+    ],
+    "reputation": [
+        ({10, 8},  "Public / Career Reputation Shock"),
+        ({6, 8},   "Workplace Allegation or Peer Conflict"),
+        ({11, 8},  "Social Circle / Network Fallout"),
+        ({1, 8},   "Personal Criticism or Sudden Stress"),
+    ],
+}
+
+
+def _qualify_trouble_label(rule_id: str, base_label: str, active_lords: list, levels: dict) -> str:
+    rules = TROUBLE_QUALIFIERS.get(rule_id)
+    if not rules:
+        return base_label
+    # Collect all houses signified by the active Dasha lords (Level A-D)
+    active_houses = set()
+    for h, h_lvls in levels.items():
+        for lord in active_lords:
+            if any(lord in h_lvls.get(lvl, []) for lvl in ("A", "B", "C", "D")):
+                active_houses.add(h)
+    for req_houses, detail in rules:
+        if req_houses.issubset(active_houses):
+            return f"{base_label} — {detail}"
+    return base_label
 
 def _evaluate_csl_promise(cusp_eval: dict | None, cusp_num: int, req_houses: set, neg_houses: set) -> str:
     """2-stage KP Cusp Sub-Lord verdict: PROMISED, DELAYED, NEUTRAL, or DENIED."""
@@ -141,7 +173,7 @@ def _score_rules(
         hits.append({
             "id": rule_id,
             "domain": domain,
-            "label": label,
+            "label": _qualify_trouble_label(rule_id, label, active_lords, levels),
             "matched_houses": sorted(matched),
             "strength_pct": pct,
             "confidence": confidence,
