@@ -1132,4 +1132,41 @@ document.querySelectorAll(".nav-group-toggle").forEach((btn) => {
   });
 });
 
+// === Higher-Level Group Card Expand/Collapse ===
+function setGroupCardCollapsed(groupCard, collapsed) {
+  if (!groupCard) return;
+  groupCard.classList.toggle("is-collapsed", collapsed);
+  const hdr = groupCard.querySelector(":scope > .group-card-header");
+  if (hdr) hdr.setAttribute("aria-expanded", String(!collapsed));
+  if (!collapsed && typeof charts === "object") {
+    setTimeout(() => {
+      Object.values(charts).forEach((ch) => {
+        if (ch && typeof ch.resize === "function") ch.resize();
+      });
+    }, 30);
+  }
+}
+
+document.querySelectorAll(".group-card-header").forEach((hdr) => {
+  hdr.addEventListener("click", () => {
+    const groupCard = hdr.closest(".group-card");
+    const isCollapsed = groupCard.classList.contains("is-collapsed");
+    setGroupCardCollapsed(groupCard, !isCollapsed);
+  });
+});
+
+// Auto-expand parent Group Card when clicking any sidebar link inside it
+document.querySelectorAll(".nav-link[href^='#']").forEach((link) => {
+  link.addEventListener("click", () => {
+    const id = link.getAttribute("href").slice(1);
+    const target = document.getElementById(id);
+    if (target) {
+      const parentGroup = target.closest(".group-card");
+      if (parentGroup && parentGroup.classList.contains("is-collapsed")) {
+        setGroupCardCollapsed(parentGroup, false);
+      }
+    }
+  });
+});
+
 </script>

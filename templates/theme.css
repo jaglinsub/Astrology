@@ -1056,3 +1056,64 @@
   font-size: 0.81rem;
   padding: 7px 10px;
 }
+
+/* === Higher-Level Collapsible Group Cards === */
+.group-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  margin-bottom: 22px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.group-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 22px;
+  cursor: pointer;
+  background: var(--surface-alt, rgba(255, 255, 255, 0.02));
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  transition: background 0.15s ease;
+}
+.group-card-header:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+}
+.group-card.is-collapsed .group-card-header {
+  border-bottom-color: transparent;
+}
+.group-card-title {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+.group-card-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.group-card-chevron {
+  font-size: 1rem;
+  color: var(--text-muted);
+  transition: transform 0.2s ease;
+  margin-left: 12px;
+}
+.group-card.is-collapsed .group-card-chevron {
+  transform: rotate(-90deg);
+}
+.group-card-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.group-card.is-collapsed .group-card-body {
+  display: none;
+}
+/* Tighter spacing for inner cards inside a Group Card */
+.group-card-body > .card,
+.group-card-body > .profile-section-card {
+  margin-bottom: 0;
+}

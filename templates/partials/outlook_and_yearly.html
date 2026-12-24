@@ -1,92 +1,97 @@
-<!-- Major Past Events (Configurable N Years) -->
-<section class="card" id="sec-past-events">
-  <div class="card-header">
+<!-- 4. Timeline & Outlook Group Card -->
+<section class="group-card" id="group-timeline-outlook">
+  <div class="group-card-header" role="button" tabindex="0" aria-expanded="true">
     <div>
-      <div class="card-title" id="past-events-title">Major Past Events</div>
-      <div class="card-sub">Year-by-year KP positive &amp; negative life event indicators based on active Dasha house combinations</div>
+      <div class="group-card-title">Timeline &amp; Life Outlook</div>
+      <div class="group-card-sub">Major past events, multi-year topic outlook, yearly summary, and body-part sensitivity</div>
     </div>
-    <div id="past-events-pills" class="filter-bar"></div>
+    <span class="group-card-chevron">▾</span>
   </div>
-  <div id="past-events-grid" class="profile-grid-3"></div>
+  <div class="group-card-body">
+    <!-- Move existing #sec-past-events, #sec-outlook, #sec-yearly-summary, #sec-body-watchlist here -->
+     <!-- Major Past Events (Configurable N Years) -->
+      <section class="card" id="sec-past-events">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="past-events-title">Major Past Events</div>
+            <div class="card-sub">Year-by-year KP positive &amp; negative life event indicators based on active Dasha house combinations</div>
+          </div>
+          <div id="past-events-pills" class="filter-bar"></div>
+        </div>
+        <div id="past-events-grid" class="profile-grid-3"></div>
+      </section>
+
+      <!-- Multi-Year Multi-Topic Outlook -->
+      <section class="card" id="sec-outlook">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="outlookTitle">Multi-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
+            <div class="card-sub" id="outlookSub">Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
+          </div>
+          <div class="filter-bar">
+            <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
+            <button type="button" class="filter-btn active" data-filter="all">All</button>
+            <button type="button" class="filter-btn" data-filter="positive">Positive</button>
+            <button type="button" class="filter-btn" data-filter="mixed">Mixed</button>
+            <button type="button" class="filter-btn" data-filter="negative">Caution</button>
+          </div>
+        </div>
+        <div class="outlook-grid" id="outlookGrid"></div>
+      </section>
+
+      <!-- Yearly Summary -->
+      <section class="card" id="sec-yearly-summary">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="yearly-summary-title">Yearly Summary</div>
+            <div class="card-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
+          </div>
+          <div id="yearly-filter-pills" class="filter-bar"></div>
+        </div>
+        <div id="yearly-summary-grid" class="profile-grid-3"></div>
+      </section>
+
+      <!-- Year-Wise Body-Part Sensitivity Caution Watchlist (Between Multi-Year Outlook & Yearly Summary) -->
+      <section id="sec-body-watchlist" class="profile-section-card" style="display: none;">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="body-watch-section-title">Body-Part Sensitivity — Caution Watchlist</div>
+            <div class="card-sub">Year-wise KP anatomical emphasis tiers across your outlook horizon (High / Moderate / Mild)</div>
+          </div>
+          <div id="body-watch-filter-pills" class="filter-bar"></div>
+        </div>
+        <div id="body-watch-yearly-grid" class="profile-grid-3"></div>
+        <div id="body-watch-disclaimer" class="watch-disclaimer" style="margin-top: 12px;"></div>
+      </section>
+  </div>
 </section>
 
-<!-- Multi-Year Multi-Topic Outlook -->
-<section class="card" id="sec-outlook">
+
+<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
+<div class="card" id="sec-birth-charts">
   <div class="card-header">
     <div>
-      <div class="card-title" id="outlookTitle">Multi-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
-      <div class="card-sub" id="outlookSub">Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
-    </div>
-    <div class="filter-bar">
-      <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
-      <button type="button" class="filter-btn active" data-filter="all">All</button>
-      <button type="button" class="filter-btn" data-filter="positive">Positive</button>
-      <button type="button" class="filter-btn" data-filter="mixed">Mixed</button>
-      <button type="button" class="filter-btn" data-filter="negative">Caution</button>
+      <div class="card-title">Birth Charts (Rasi &amp; Bhava Chalit)</div>
+      <div class="card-subtitle">South Indian — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
     </div>
   </div>
-  <div class="outlook-grid" id="outlookGrid"></div>
-</section>
-
-<!-- Yearly Summary -->
-<section class="card" id="sec-yearly-summary">
-  <div class="card-header">
-    <div>
-      <div class="card-title" id="yearly-summary-title">Yearly Summary</div>
-      <div class="card-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
-    </div>
-    <div id="yearly-filter-pills" class="filter-bar"></div>
-  </div>
-  <div id="yearly-summary-grid" class="profile-grid-3"></div>
-</section>
-
-<!-- Year-Wise Body-Part Sensitivity Caution Watchlist (Between Multi-Year Outlook & Yearly Summary) -->
-<section id="sec-body-watchlist" class="profile-section-card" style="display: none;">
-  <div class="card-header">
-    <div>
-      <div class="card-title" id="body-watch-section-title">Body-Part Sensitivity — Caution Watchlist</div>
-      <div class="card-sub">Year-wise KP anatomical emphasis tiers across your outlook horizon (High / Moderate / Mild)</div>
-    </div>
-    <div id="body-watch-filter-pills" class="filter-bar"></div>
-  </div>
-  <div id="body-watch-yearly-grid" class="profile-grid-3"></div>
-  <div id="body-watch-disclaimer" class="watch-disclaimer" style="margin-top: 12px;"></div>
-</section>
-
-
-
-<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
-    <!-- Peak Windows Score Trajectory & Planet Strength Scores -->
-<div class="grid-2">
-  <div class="card" id="sec-peak-trajectory" style="margin-bottom: 0;">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Peak Windows Score Trajectory</div>
-        <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
-      </div>
-      <label class="toggle-clean">
-        <input type="checkbox" id="cleanOnlyToggle" />
-        <span>Clean Only (Hide WARN)</span>
-      </label>
-    </div>
-    <div class="chart-box">
-      <canvas id="peakTrajectoryChart"></canvas>
-    </div>
-  </div>
-
-  <div class="card" id="sec-planet-scores" style="margin-bottom: 0;">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Planet Strength Scores</div>
-        <div class="card-sub">Weighted KP significator points from target houses</div>
-      </div>
-    </div>
-    <div class="chart-box">
-      <canvas id="planetScoreChart"></canvas>
-    </div>
-  </div>
+  <div class="si-grid" id="si-charts-container"></div>
+  <div id="panchangam-strip" class="panchangam-grid"></div>
 </div>
 
+<!-- 5. Chart Technicals Group Card -->
+<section class="group-card" id="group-chart-technicals">
+  <div class="group-card-header" role="button" tabindex="0" aria-expanded="true">
+    <div>
+      <div class="group-card-title">Chart Technicals</div>
+      <div class="group-card-sub">Dasha timeline, KP significators, cusp checks, transits, ayanamsa diff, and score charts</div>
+    </div>
+    <span class="group-card-chevron">▾</span>
+  </div>
+  <div class="group-card-body">
+    <!-- Move existing #sec-timeline, #sec-significators, #sec-cusp-check,
+         #sec-transits-rp, #sec-ayanamsa-diff, and the 2-chart .grid-2
+         (#sec-peak-trajectory & #sec-planet-scores) here -->
     <!-- Aligned Dasha Timeline -->
     <div class="card" id="sec-timeline">
       <div class="card-header">
@@ -161,20 +166,7 @@
         </table>
       </div>
     </div>
-
-<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
-<div class="card" id="sec-birth-charts">
-  <div class="card-header">
-    <div>
-      <div class="card-title">Birth Charts (Rasi &amp; Bhava Chalit)</div>
-      <div class="card-subtitle">South Indian — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
-    </div>
-  </div>
-  <div class="si-grid" id="si-charts-container"></div>
-  <div id="panchangam-strip" class="panchangam-grid"></div>
-</div>
-
-<!-- #3 Current Transits & Ruling Planets (RP) -->
+    <!-- #3 Current Transits & Ruling Planets (RP) -->
 <div class="card" id="sec-transits-rp">
   <div class="card-header">
     <div>
@@ -224,4 +216,39 @@
     </table>
   </div>
 </div>
+<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
+    <!-- Peak Windows Score Trajectory & Planet Strength Scores -->
+<div class="grid-2">
+  <div class="card" id="sec-peak-trajectory" style="margin-bottom: 0;">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Peak Windows Score Trajectory</div>
+        <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
+      </div>
+      <label class="toggle-clean">
+        <input type="checkbox" id="cleanOnlyToggle" />
+        <span>Clean Only (Hide WARN)</span>
+      </label>
+    </div>
+    <div class="chart-box">
+      <canvas id="peakTrajectoryChart"></canvas>
+    </div>
+  </div>
+
+  <div class="card" id="sec-planet-scores" style="margin-bottom: 0;">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Planet Strength Scores</div>
+        <div class="card-sub">Weighted KP significator points from target houses</div>
+      </div>
+    </div>
+    <div class="chart-box">
+      <canvas id="planetScoreChart"></canvas>
+    </div>
+  </div>
+</div>
+  </div>
+</section>
+
+
 <div id="chart-tooltip" class="chart-tooltip"></div>
