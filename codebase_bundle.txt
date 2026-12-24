@@ -2384,13 +2384,35 @@ def build_yearly_summary(
                 except ValueError:
                     pass
 
-    broad_pos = topic_target | {2, 4, 5, 6, 7, 9, 10, 11}
-    broad_neg = topic_neg | {6, 8, 12}
+    broad_pos = {2, 4, 5, 6, 7, 9, 10, 11}
+    broad_neg = {6, 8, 12}
 
     used_pos_angles = set()
     used_neg_angles = set()
     global_used_pos = set()
     global_used_neg = set()
+
+    # Compute precision event indicators across the Yearly Summary span
+    precision_by_year = {}
+    if levels and past_cfg:
+        yr_past_cfg = dict(past_cfg)
+        yr_past_cfg["years"] = years_count
+        yr_past_cfg["end_year"] = end_year
+        pe_report = build_past_events_report(
+            birth_cfg=birth_cfg,
+            engine_cfg=engine_cfg,
+            past_cfg=yr_past_cfg,
+            planets=planets,
+            planet_houses=planet_houses,
+            cusp_eval=cusp_eval,
+            levels=levels,
+        )
+        for row in pe_report.get("entries", []):
+            precision_by_year[row["year"]] = {
+                "positives": row.get("positives", []),
+                "negatives": row.get("negatives", []),
+            }
+
     entries = []
 
     for idx in range(years_count):
@@ -2423,8 +2445,8 @@ def build_yearly_summary(
                 for h in h_set:
                     year_house_weights[h] += dur_days / 30.0
 
-            pos_score = len(active_houses & broad_pos) + 1.5 * len(active_houses & topic_target)
-            neg_score = len(active_houses & broad_neg) + 1.5 * len(active_houses & topic_neg)
+            pos_score = len(active_houses & broad_pos)
+            neg_score = len(active_houses & broad_neg)
 
             scored_windows.append({
                 "start": eff_s,
@@ -2474,9 +2496,9 @@ def build_yearly_summary(
         for w_idx, w in enumerate(pos_candidates):
             desc = _compose_positive_text(
                 win=w,
-                topic_target=topic_target,
-                cusp_sub_lords=cusp_sub_lords,
-                peak_dates_dt=peak_dates_dt,
+                topic_target=set(),
+                cusp_sub_lords=set(),
+                peak_dates_dt=[],
                 used_angles=used_pos_angles,
                 global_used=global_used_pos,
                 variant_idx=idx * 3 + w_idx,
@@ -2490,7 +2512,7 @@ def build_yearly_summary(
         for w_idx, w in enumerate(neg_candidates):
             desc = _compose_negative_text(
                 win=w,
-                topic_neg=topic_neg,
+                topic_neg=set(),
                 used_angles=used_neg_angles,
                 global_used=global_used_neg,
                 variant_idx=idx * 2 + w_idx,
@@ -2513,6 +2535,7 @@ def build_yearly_summary(
             "theme": theme,
             "positives": positives,
             "negatives": negatives,
+            "precision_events": precision_by_year.get(yr, {"positives": [], "negatives": []}),
         })
 
     return {
@@ -2531,7 +2554,8 @@ Precision KP Major Past Events analyzer:
 - Stage 2: Full-year Dasha sub-period scanning with Level A-D weighting
 - Star-Lord delivery bonus + configurable conviction, life-stage & repeat filters
 """
-
+import swisseph as swe
+from .constants import AYANAMSA_MAP
 from datetime import datetime
 from .constants import LEVEL_WEIGHTS
 from .dasha_timing import generate_dasha_periods
@@ -2573,6 +2597,68 @@ NEGATIVE_EVENT_RULES = [
 EARLY_LIFE_RULE_IDS = {"edu_peak", "edu_exam", "first_job"}
 CONF_RANK = {"HIGH": 3, "MODERATE": 2, "LOW": 1}
 
+TROUBLE_QUALIFIERS = {
+    "legal": [
+        ({10, 8},  "Workplace / Authority Friction or Reputational Hit"),
+        ({6, 12},  "Formal Complaint, Tax/Audit Notice, or Compliance Fine"),
+        ({7, 6},   "Contractual, Partner, or Client Dispute"),
+        ({4, 8},   "Property, Vehicle, or Domestic Legal Issue"),
+        ({2, 8},   "Financial Claim, Recovery Notice, or Penalty"),
+        ({3, 6},   "Documentation, Written Notice, or Filing Dispute"),
+    ],
+    "reputation": [
+        ({10, 8},  "Public / Career Reputation Shock"),
+        ({6, 8},   "Workplace Allegation or Peer Conflict"),
+        ({11, 8},  "Social Circle / Network Fallout"),
+        ({1, 8},   "Personal Criticism or Sudden Stress"),
+    ],
+}
+
+
+def _qualify_trouble_label(rule_id: str, base_label: str, active_lords: list, levels: dict) -> str:
+    rules = TROUBLE_QUALIFIERS.get(rule_id)
+    if not rules:
+        return base_label
+    # Collect all houses signified by the active Dasha lords (Level A-D)
+    active_houses = set()
+    for h, h_lvls in levels.items():
+        for lord in active_lords:
+            if any(lord in h_lvls.get(lvl, []) for lvl in ("A", "B", "C", "D")):
+                active_houses.add(h)
+    for req_houses, detail in rules:
+        if req_houses.issubset(active_houses):
+            return f"{base_label} — {detail}"
+    return base_label
+
+def _check_double_transit(
+    mid_dt: datetime,
+    tz_offset_hours: float,
+    ayanamsa_code: int,
+    lagna_sign_idx: int,
+    target_houses: set,
+) -> tuple[bool, list[int]]:
+    """Checks if both Shani (Saturn) and Guru (Jupiter) transit or aspect the same target house(s)."""
+    swe.set_sid_mode(ayanamsa_code, 0, 0)
+    utc_hour = (mid_dt.hour + mid_dt.minute / 60.0) - tz_offset_hours
+    jd_ut = swe.julday(mid_dt.year, mid_dt.month, mid_dt.day, utc_hour)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    sat_lon = swe.calc_ut(jd_ut, swe.SATURN, flags)[0][0] % 360.0
+    jup_lon = swe.calc_ut(jd_ut, swe.JUPITER, flags)[0][0] % 360.0
+
+    sat_sign = int(sat_lon / 30.0)
+    jup_sign = int(jup_lon / 30.0)
+
+    # Whole-sign bhava index (1..12) from natal Lagna
+    sat_bhava = ((sat_sign - lagna_sign_idx) % 12) + 1
+    jup_bhava = ((jup_sign - lagna_sign_idx) % 12) + 1
+
+    # Standard Vedic aspects (1st = occupied house)
+    sat_houses = {((sat_bhava + offset - 1) % 12) + 1 for offset in (0, 2, 6, 9)}
+    jup_houses = {((jup_bhava + offset - 1) % 12) + 1 for offset in (0, 4, 6, 8)}
+
+    locked_houses = sorted((sat_houses & jup_houses) & target_houses)
+    return (len(locked_houses) > 0, locked_houses)
 
 def _evaluate_csl_promise(cusp_eval: dict | None, cusp_num: int, req_houses: set, neg_houses: set) -> str:
     """2-stage KP Cusp Sub-Lord verdict: PROMISED, DELAYED, NEUTRAL, or DENIED."""
@@ -2667,7 +2753,7 @@ def _score_rules(
         hits.append({
             "id": rule_id,
             "domain": domain,
-            "label": label,
+            "label": _qualify_trouble_label(rule_id, label, active_lords, levels),
             "matched_houses": sorted(matched),
             "strength_pct": pct,
             "confidence": confidence,
@@ -2745,6 +2831,15 @@ def build_past_events_report(
     prev_pos_scores = {}
     prev_neg_scores = {}
 
+    ayanamsa_code = AYANAMSA_MAP.get(engine_cfg.get("ayanamsa", "KP"), swe.SIDM_KRISHNAMURTI)
+    tz_offset = birth_cfg.get("tz_offset_hours", 5.5)
+    # Derive natal Lagna sign index from cusp_eval[1] if available
+    lagna_sign_idx = 0
+    if cusp_eval and 1 in cusp_eval and "sign_idx" in cusp_eval[1]:
+        lagna_sign_idx = int(cusp_eval[1]["sign_idx"])
+    elif "Ascendant" in planets:
+        lagna_sign_idx = int((planets["Ascendant"] % 360.0) / 30.0)
+
     for yr in range(start_year, end_year + 1):
         yr_start = datetime(yr, 1, 1)
         yr_end = datetime(yr, 12, 31)
@@ -2757,6 +2852,7 @@ def build_past_events_report(
         for chain, p_s, p_e in periods:
             eff_s = max(yr_start, p_s)
             eff_e = min(yr_end, p_e)
+            mid_dt = eff_s + (eff_e - eff_s) / 2
             if (eff_e - eff_s).days < 10:
                 continue
 
@@ -2777,14 +2873,36 @@ def build_past_events_report(
             )
 
             for ev in _score_rules(active_lords, levels or {}, POSITIVE_EVENT_RULES, cusp_eval, **score_kwargs):
+                is_dt, dt_houses = _check_double_transit(
+                    mid_dt, tz_offset, ayanamsa_code, lagna_sign_idx, set(ev["matched_houses"])
+                )
+                boosted_pct = min(99, ev["strength_pct"] + (8 if is_dt else 0))
                 prev = pos_map.get(ev["id"])
-                if not prev or ev["strength_pct"] > prev["strength_pct"]:
-                    pos_map[ev["id"]] = {**ev, "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}", "chain": chain_str}
+                if not prev or boosted_pct > prev["strength_pct"]:
+                    pos_map[ev["id"]] = {
+                        **ev,
+                        "strength_pct": boosted_pct,
+                        "double_transit": is_dt,
+                        "dt_houses": dt_houses,
+                        "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}",
+                        "chain": chain_str,
+                    }
 
             for ev in _score_rules(active_lords, levels or {}, NEGATIVE_EVENT_RULES, cusp_eval, **score_kwargs):
+                is_dt, dt_houses = _check_double_transit(
+                    mid_dt, tz_offset, ayanamsa_code, lagna_sign_idx, set(ev["matched_houses"])
+                )
+                boosted_pct = min(99, ev["strength_pct"] + (8 if is_dt else 0))
                 prev = neg_map.get(ev["id"])
-                if not prev or ev["strength_pct"] > prev["strength_pct"]:
-                    neg_map[ev["id"]] = {**ev, "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}", "chain": chain_str}
+                if not prev or boosted_pct > prev["strength_pct"]:
+                    neg_map[ev["id"]] = {
+                        **ev,
+                        "strength_pct": boosted_pct,
+                        "double_transit": is_dt,
+                        "dt_houses": dt_houses,
+                        "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}",
+                        "chain": chain_str,
+                    }
 
         pos_sorted = sorted(pos_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))
         neg_sorted = sorted(neg_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))
@@ -4352,26 +4470,41 @@ if __name__ == "__main__":
           ? ys.entries
           : ys.entries.filter(e => String(e.year) === String(activeYear));
 
-        gridEl.innerHTML = filtered.map(item => `
-          <div style="border:1px solid var(--border); border-radius:12px; padding:16px; background:var(--surface-alt, rgba(255,255,255,0.02));">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--border);">
-              <span style="font-size:1.1rem; font-weight:700; color:var(--accent);">${item.year}</span>
-              <span style="font-size:0.82rem; opacity:0.85; font-weight:500;">${item.theme}</span>
-            </div>
-            <div style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.08); border-left:3px solid #10b981;">
-              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#10b981; margin-bottom:6px;">Positives</div>
-              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
-                ${item.positives.map(p => `<li style="margin-bottom:4px;"><strong>${p.date_range}:</strong> ${p.description}</li>`).join("")}
+        gridEl.innerHTML = filtered.map(item => {
+          const pe = item.precision_events || { positives: [], negatives: [] };
+          const hasPe = (pe.positives && pe.positives.length) || (pe.negatives && pe.negatives.length);
+          const peHtml = hasPe ? `
+            <div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:rgba(45,212,191,0.08); border-left:3px solid var(--accent);">
+              <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--accent); margin-bottom:6px;">Precision Window Triggers</div>
+              <ul style="margin:0; padding-left:16px; font-size:0.82rem; line-height:1.45;">
+                ${(pe.positives || []).map(p => `<li style="margin-bottom:3px; color:#10b981;"><strong>+ ${escapeHtml(p.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(p.period)}, ${p.strength_pct}% • ${escapeHtml(p.confidence || "")}${p.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</span></li>`).join("")}
+                ${(pe.negatives || []).map(n => `<li style="margin-bottom:3px; color:#ef4444;"><strong>− ${escapeHtml(n.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(n.period)}, ${n.strength_pct}% • ${escapeHtml(n.confidence || "")}${n.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</span></li>`).join("")}
               </ul>
             </div>
-            <div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444;">
-              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#ef4444; margin-bottom:6px;">Negatives & Cautions</div>
-              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
-                ${item.negatives.map(n => `<li style="margin-bottom:4px;"><strong>${n.date_range}:</strong> ${n.description}</li>`).join("")}
-              </ul>
+          ` : "";
+
+          return `
+            <div style="border:1px solid var(--border); border-radius:12px; padding:16px; background:var(--surface-alt, rgba(255,255,255,0.02));">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--border);">
+                <span style="font-size:1.1rem; font-weight:700; color:var(--accent); white-space:nowrap; flex-shrink:0;">${item.year}</span>
+                <span style="font-size:0.80rem; opacity:0.85; font-weight:500; text-align:right; line-height:1.3;">${item.theme}</span>
+              </div>
+              <div style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.08); border-left:3px solid #10b981;">
+                <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#10b981; margin-bottom:6px;">Positives</div>
+                <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                  ${item.positives.map(p => `<li style="margin-bottom:4px;"><strong>${p.date_range}:</strong> ${p.description}</li>`).join("")}
+                </ul>
+              </div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444;">
+                <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#ef4444; margin-bottom:6px;">Negatives & Cautions</div>
+                <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                  ${item.negatives.map(n => `<li style="margin-bottom:4px;"><strong>${n.date_range}:</strong> ${n.description}</li>`).join("")}
+                </ul>
+              </div>
+              ${peHtml}
             </div>
-          </div>
-        `).join("");
+          `;
+        }).join("");
       }
 
       const yearsList = ["ALL", ...ys.entries.map(e => String(e.year))];
@@ -4426,7 +4559,7 @@ if __name__ == "__main__":
               <div class="pn-heading">Positive Indicators</div>
               <ul>
                 ${item.positives.length
-                  ? item.positives.map(p => `<li><strong>${escapeHtml(p.label)}</strong> (${escapeHtml(p.period)}, ${p.strength_pct}%)</li>`).join("")
+                  ? item.positives.map(p => `<li><strong>${escapeHtml(p.label)}</strong> (${escapeHtml(p.period)}, ${p.strength_pct}%${p.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</li>`).join("")
                   : "<li>No major positive event triad peaked.</li>"}
               </ul>
             </div>
@@ -4434,7 +4567,7 @@ if __name__ == "__main__":
               <div class="pn-heading">Negative / Caution Indicators</div>
               <ul>
                 ${item.negatives.length
-                  ? item.negatives.map(n => `<li><strong>${escapeHtml(n.label)}</strong> (${escapeHtml(n.period)}, ${n.strength_pct}%)</li>`).join("")
+                  ? item.negatives.map(n => `<li><strong>${escapeHtml(n.label)}</strong> (${escapeHtml(n.period)}, ${n.strength_pct}%${n.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</li>`).join("")
                   : "<li>No major negative event triad peaked.</li>"}
               </ul>
             </div>

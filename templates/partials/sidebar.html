@@ -31,46 +31,92 @@
       </button>
 
       <nav class="nav-list">
-        <a class="nav-link active" href="#sec-dashboard">
+        <!-- 1. Dashboard -->
+        <a href="#sec-dashboard" class="nav-link active">
           <span>Dashboard</span>
         </a>
-                <a class="nav-link" href="#sec-birth-charts"><span>Birth Charts</span></a>
-<a class="nav-link" href="#sec-peak-windows">
-          <span>Peak Windows</span>
-          <span class="nav-count" id="navPeakCount">0</span>
+
+        <!-- 2. Birth Charts -->
+        <a href="#sec-birth-charts" class="nav-link">
+          <span>Birth Charts</span>
         </a>
-        <a class="nav-link" href="#sec-exact-dates">
-          <span>Exact Dates</span>
-          <span class="nav-count" id="navDateCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-outlook">
-          <span>Multi-Year Outlook</span>
-          <span class="nav-count" id="navOutlookCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-body-watchlist">
-          <span>Body-Part Sensitivity</span>
-          <span class="nav-count">5Y</span>
-        </a>
-        <a class="nav-link" href="#sec-yearly-summary">
-          <span>Yearly Summary</span>
-          <span class="nav-count" id="nav-badge-yearly">5Y</span>
-        </a>
-        <a class="nav-link" href="#sec-past-events">
-          <span>Major Past Events</span>
-          <span class="nav-count" id="nav-badge-past">10Y</span>
-        </a>
-        <a class="nav-link" href="#sec-timeline">
-          <span>Dasha Timeline</span>
-          <span class="nav-count" id="navTimelineCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-significators">
-          <span>Significators</span>
-        </a>
-        <a class="nav-link" href="#sec-cusp-check">
-          <span>Cusp Check &amp; Meta</span>
-        </a>
-<a class="nav-link" href="#sec-transits-rp"><span>Transits &amp; RP</span></a>
-        <a class="nav-link" href="#sec-ayanamsa-diff"><span>KP vs Lahiri</span></a>
+
+        <!-- 3. Topic Analysis -->
+        <div class="nav-group" data-nav-group="topic">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Topic Analysis</span>
+            <span class="nav-group-chevron">▾</span>
+          </button>
+          <div class="nav-group-items">
+            {{NAV_TOPIC_PROFILE}}
+            <a href="#sec-peak-windows" class="nav-link">
+              <span>Peak Windows</span>
+              <span class="nav-count" id="navPeakCount">0</span>
+            </a>
+            <a href="#sec-exact-dates" class="nav-link">
+              <span>Exact Dates</span>
+              <span class="nav-count" id="navDateCount">0</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- 4. Timeline & Outlook -->
+        <div class="nav-group" data-nav-group="outlook">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Timeline &amp; Outlook</span>
+            <span class="nav-group-chevron">▾</span>
+          </button>
+          <div class="nav-group-items">
+            <a href="#sec-past-events" class="nav-link">
+              <span>Major Past Events</span>
+              <span class="nav-count" id="nav-badge-past"></span>
+            </a>
+            <a href="#sec-outlook" class="nav-link">
+              <span>Multi-Year Outlook</span>
+              <span class="nav-count" id="navOutlookCount">0</span>
+            </a>
+            <a href="#sec-yearly-summary" class="nav-link">
+              <span>Yearly Summary</span>
+              <span class="nav-count" id="nav-badge-yearly"></span>
+            </a>
+            <a href="#sec-body-watchlist" class="nav-link">
+              <span>Body-Part Sensitivity</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- 5. Chart Technicals -->
+        <div class="nav-group" data-nav-group="technicals">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Chart Technicals</span>
+            <span class="nav-group-chevron">▾</span>
+          </button>
+          <div class="nav-group-items">
+            <a href="#sec-peak-trajectory" class="nav-link">
+              <span>Peak Score Trajectory</span>
+            </a>
+            <a href="#sec-planet-scores" class="nav-link">
+              <span>Planet Strength Scores</span>
+            </a>
+            <a href="#sec-timeline" class="nav-link">
+              <span>Dasha Timeline</span>
+              <span class="nav-count" id="navTimelineCount">0</span>
+            </a>
+            <a href="#sec-significators" class="nav-link">
+              <span>Significators</span>
+            </a>
+            <a href="#sec-cusp-check" class="nav-link">
+              <span>Cusp Analysis</span>
+            </a>
+            <a href="#sec-transits-rp" class="nav-link">
+              <span>Transits &amp; RP</span>
+            </a>
+            <a href="#sec-ayanamsa-diff" class="nav-link">
+              <span>KP vs. Lahiri</span>
+            </a>
+            
+          </div>
+        </div>
       </nav>
     </div>
 

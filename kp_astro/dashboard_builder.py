@@ -396,22 +396,16 @@ def _compile_modular_templates(templates_dir: Path, report_data: dict) -> str:
     elif edu_html:
         active_nav = ("#education-profile-section", "Education Profile", "nav-badge-education", "9th")
 
+    nav_topic_html = ""
     if active_nav:
         href, label, badge_id, badge_txt = active_nav
-        ys_m = re.search(r'<a[^>]*href="#sec-yearly-summary"[^>]*>.*?</a>', html, flags=re.DOTALL)
-        dash_m = re.search(r'<a[^>]*href="#sec-dashboard"[^>]*>.*?</a>', html, flags=re.DOTALL)
-        if ys_m:
-            nav_item = (
-                ys_m.group(0)
-                .replace('href="#sec-yearly-summary"', f'href="{href}"')
-                .replace("Yearly Summary", label)
-                .replace('id="nav-badge-yearly"', f'id="{badge_id}"')
-            )
-            nav_item = re.sub(r'>\s*\d+Y\s*<', f'>{badge_txt}<', nav_item)
-            if dash_m:
-                html = html.replace(dash_m.group(0), dash_m.group(0) + "\n      " + nav_item, 1)
-            else:
-                html = html.replace(ys_m.group(0), nav_item + "\n      " + ys_m.group(0), 1)
+        nav_topic_html = (
+            f'<a href="{href}" class="nav-link">'
+            f'<span>{label}</span>'
+            f'<span class="nav-count" id="{badge_id}">{badge_txt}</span>'
+            f'</a>'
+        )
+    html = html.replace("{{NAV_TOPIC_PROFILE}}", nav_topic_html)
 
     return html
 

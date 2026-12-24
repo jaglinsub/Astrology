@@ -69,7 +69,9 @@
         "sec-outlook",
         "sec-body-watchlist",
         "sec-yearly-summary",
-        "sec-past-events"
+        "sec-past-events",
+        "sec-peak-trajectory",
+        "sec-planet-scores"
       ];
       const navLinks = document.querySelectorAll(".nav-link");
 
@@ -1099,11 +1101,11 @@
     initCollapsibleCards();
 
     // === BIRTH_CHARTS_SIDEBAR_ORDER ===
-    const _dashNav = document.querySelector(".nav-link[href='#sec-dashboard']");
-    const _bcNav = document.querySelector(".nav-link[href='#sec-birth-charts']");
-    if (_dashNav && _bcNav && _dashNav.parentNode) {
-      _dashNav.parentNode.insertBefore(_bcNav, _dashNav.nextSibling);
-    }
+    // const _dashNav = document.querySelector(".nav-link[href='#sec-dashboard']");
+    // const _bcNav = document.querySelector(".nav-link[href='#sec-birth-charts']");
+    // if (_dashNav && _bcNav && _dashNav.parentNode) {
+      // _dashNav.parentNode.insertBefore(_bcNav, _dashNav.nextSibling);
+    // }
 
   
 document.addEventListener("click", function(e) {
@@ -1120,4 +1122,14 @@ document.addEventListener("click", function(e) {
     a.classList.add("active");
   }
 });
+
+// === Sidebar Group Collapse/Expand Toggle ===
+document.querySelectorAll(".nav-group-toggle").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const group = btn.closest(".nav-group");
+    const isCollapsed = group.classList.toggle("is-collapsed");
+    btn.setAttribute("aria-expanded", String(!isCollapsed));
+  });
+});
+
 </script>

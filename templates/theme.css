@@ -1004,3 +1004,55 @@
 .si-dot-transit {
   background: #0d9488;
 }
+
+/* === Grouped Sidebar Menu === */
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+.nav-group-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--sans);
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 8px 12px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.nav-group-toggle:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.nav-group-chevron {
+  font-size: 0.7rem;
+  transition: transform 0.2s ease;
+}
+.nav-group.is-collapsed .nav-group-chevron {
+  transform: rotate(-90deg);
+}
+.nav-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 10px;
+  margin-left: 10px;
+  border-left: 1px solid var(--border);
+}
+.nav-group.is-collapsed .nav-group-items {
+  display: none;
+}
+.nav-group-items .nav-link {
+  font-size: 0.81rem;
+  padding: 7px 10px;
+}
