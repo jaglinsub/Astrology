@@ -645,8 +645,8 @@ def build_yearly_summary(
                 except ValueError:
                     pass
 
-    broad_pos = topic_target | {2, 4, 5, 6, 7, 9, 10, 11}
-    broad_neg = topic_neg | {6, 8, 12}
+    broad_pos = {2, 4, 5, 6, 7, 9, 10, 11}
+    broad_neg = {6, 8, 12}
 
     used_pos_angles = set()
     used_neg_angles = set()
@@ -706,8 +706,8 @@ def build_yearly_summary(
                 for h in h_set:
                     year_house_weights[h] += dur_days / 30.0
 
-            pos_score = len(active_houses & broad_pos) + 1.5 * len(active_houses & topic_target)
-            neg_score = len(active_houses & broad_neg) + 1.5 * len(active_houses & topic_neg)
+            pos_score = len(active_houses & broad_pos)
+            neg_score = len(active_houses & broad_neg)
 
             scored_windows.append({
                 "start": eff_s,
@@ -757,9 +757,9 @@ def build_yearly_summary(
         for w_idx, w in enumerate(pos_candidates):
             desc = _compose_positive_text(
                 win=w,
-                topic_target=topic_target,
-                cusp_sub_lords=cusp_sub_lords,
-                peak_dates_dt=peak_dates_dt,
+                topic_target=set(),
+                cusp_sub_lords=set(),
+                peak_dates_dt=[],
                 used_angles=used_pos_angles,
                 global_used=global_used_pos,
                 variant_idx=idx * 3 + w_idx,
@@ -773,7 +773,7 @@ def build_yearly_summary(
         for w_idx, w in enumerate(neg_candidates):
             desc = _compose_negative_text(
                 win=w,
-                topic_neg=topic_neg,
+                topic_neg=set(),
                 used_angles=used_neg_angles,
                 global_used=global_used_neg,
                 variant_idx=idx * 2 + w_idx,
