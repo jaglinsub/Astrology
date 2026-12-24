@@ -587,8 +587,8 @@
             <div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:rgba(45,212,191,0.08); border-left:3px solid var(--accent);">
               <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--accent); margin-bottom:6px;">Precision Window Triggers</div>
               <ul style="margin:0; padding-left:16px; font-size:0.82rem; line-height:1.45;">
-                ${(pe.positives || []).map(p => `<li style="margin-bottom:3px; color:#10b981;"><strong>+ ${escapeHtml(p.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(p.period)}, ${p.strength_pct}% • ${escapeHtml(p.confidence || "")})</span></li>`).join("")}
-                ${(pe.negatives || []).map(n => `<li style="margin-bottom:3px; color:#ef4444;"><strong>− ${escapeHtml(n.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(n.period)}, ${n.strength_pct}% • ${escapeHtml(n.confidence || "")})</span></li>`).join("")}
+                ${(pe.positives || []).map(p => `<li style="margin-bottom:3px; color:#10b981;"><strong>+ ${escapeHtml(p.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(p.period)}, ${p.strength_pct}% • ${escapeHtml(p.confidence || "")}${p.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</span></li>`).join("")}
+                ${(pe.negatives || []).map(n => `<li style="margin-bottom:3px; color:#ef4444;"><strong>− ${escapeHtml(n.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(n.period)}, ${n.strength_pct}% • ${escapeHtml(n.confidence || "")}${n.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</span></li>`).join("")}
               </ul>
             </div>
           ` : "";

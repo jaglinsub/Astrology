@@ -5,7 +5,8 @@ Precision KP Major Past Events analyzer:
 - Stage 2: Full-year Dasha sub-period scanning with Level A-D weighting
 - Star-Lord delivery bonus + configurable conviction, life-stage & repeat filters
 """
-
+import swisseph as swe
+from .constants import AYANAMSA_MAP
 from datetime import datetime
 from .constants import LEVEL_WEIGHTS
 from .dasha_timing import generate_dasha_periods
@@ -79,6 +80,36 @@ def _qualify_trouble_label(rule_id: str, base_label: str, active_lords: list, le
         if req_houses.issubset(active_houses):
             return f"{base_label} — {detail}"
     return base_label
+
+def _check_double_transit(
+    mid_dt: datetime,
+    tz_offset_hours: float,
+    ayanamsa_code: int,
+    lagna_sign_idx: int,
+    target_houses: set,
+) -> tuple[bool, list[int]]:
+    """Checks if both Shani (Saturn) and Guru (Jupiter) transit or aspect the same target house(s)."""
+    swe.set_sid_mode(ayanamsa_code, 0, 0)
+    utc_hour = (mid_dt.hour + mid_dt.minute / 60.0) - tz_offset_hours
+    jd_ut = swe.julday(mid_dt.year, mid_dt.month, mid_dt.day, utc_hour)
+    flags = swe.FLG_SWIEPH | swe.FLG_SIDEREAL
+
+    sat_lon = swe.calc_ut(jd_ut, swe.SATURN, flags)[0][0] % 360.0
+    jup_lon = swe.calc_ut(jd_ut, swe.JUPITER, flags)[0][0] % 360.0
+
+    sat_sign = int(sat_lon / 30.0)
+    jup_sign = int(jup_lon / 30.0)
+
+    # Whole-sign bhava index (1..12) from natal Lagna
+    sat_bhava = ((sat_sign - lagna_sign_idx) % 12) + 1
+    jup_bhava = ((jup_sign - lagna_sign_idx) % 12) + 1
+
+    # Standard Vedic aspects (1st = occupied house)
+    sat_houses = {((sat_bhava + offset - 1) % 12) + 1 for offset in (0, 2, 6, 9)}
+    jup_houses = {((jup_bhava + offset - 1) % 12) + 1 for offset in (0, 4, 6, 8)}
+
+    locked_houses = sorted((sat_houses & jup_houses) & target_houses)
+    return (len(locked_houses) > 0, locked_houses)
 
 def _evaluate_csl_promise(cusp_eval: dict | None, cusp_num: int, req_houses: set, neg_houses: set) -> str:
     """2-stage KP Cusp Sub-Lord verdict: PROMISED, DELAYED, NEUTRAL, or DENIED."""
@@ -251,6 +282,15 @@ def build_past_events_report(
     prev_pos_scores = {}
     prev_neg_scores = {}
 
+    ayanamsa_code = AYANAMSA_MAP.get(engine_cfg.get("ayanamsa", "KP"), swe.SIDM_KRISHNAMURTI)
+    tz_offset = birth_cfg.get("tz_offset_hours", 5.5)
+    # Derive natal Lagna sign index from cusp_eval[1] if available
+    lagna_sign_idx = 0
+    if cusp_eval and 1 in cusp_eval and "sign_idx" in cusp_eval[1]:
+        lagna_sign_idx = int(cusp_eval[1]["sign_idx"])
+    elif "Ascendant" in planets:
+        lagna_sign_idx = int((planets["Ascendant"] % 360.0) / 30.0)
+
     for yr in range(start_year, end_year + 1):
         yr_start = datetime(yr, 1, 1)
         yr_end = datetime(yr, 12, 31)
@@ -263,6 +303,7 @@ def build_past_events_report(
         for chain, p_s, p_e in periods:
             eff_s = max(yr_start, p_s)
             eff_e = min(yr_end, p_e)
+            mid_dt = eff_s + (eff_e - eff_s) / 2
             if (eff_e - eff_s).days < 10:
                 continue
 
@@ -283,14 +324,36 @@ def build_past_events_report(
             )
 
             for ev in _score_rules(active_lords, levels or {}, POSITIVE_EVENT_RULES, cusp_eval, **score_kwargs):
+                is_dt, dt_houses = _check_double_transit(
+                    mid_dt, tz_offset, ayanamsa_code, lagna_sign_idx, set(ev["matched_houses"])
+                )
+                boosted_pct = min(99, ev["strength_pct"] + (8 if is_dt else 0))
                 prev = pos_map.get(ev["id"])
-                if not prev or ev["strength_pct"] > prev["strength_pct"]:
-                    pos_map[ev["id"]] = {**ev, "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}", "chain": chain_str}
+                if not prev or boosted_pct > prev["strength_pct"]:
+                    pos_map[ev["id"]] = {
+                        **ev,
+                        "strength_pct": boosted_pct,
+                        "double_transit": is_dt,
+                        "dt_houses": dt_houses,
+                        "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}",
+                        "chain": chain_str,
+                    }
 
             for ev in _score_rules(active_lords, levels or {}, NEGATIVE_EVENT_RULES, cusp_eval, **score_kwargs):
+                is_dt, dt_houses = _check_double_transit(
+                    mid_dt, tz_offset, ayanamsa_code, lagna_sign_idx, set(ev["matched_houses"])
+                )
+                boosted_pct = min(99, ev["strength_pct"] + (8 if is_dt else 0))
                 prev = neg_map.get(ev["id"])
-                if not prev or ev["strength_pct"] > prev["strength_pct"]:
-                    neg_map[ev["id"]] = {**ev, "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}", "chain": chain_str}
+                if not prev or boosted_pct > prev["strength_pct"]:
+                    neg_map[ev["id"]] = {
+                        **ev,
+                        "strength_pct": boosted_pct,
+                        "double_transit": is_dt,
+                        "dt_houses": dt_houses,
+                        "period": f"{eff_s.strftime('%b')}–{eff_e.strftime('%b')}",
+                        "chain": chain_str,
+                    }
 
         pos_sorted = sorted(pos_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))
         neg_sorted = sorted(neg_map.values(), key=lambda x: (-x["strength_pct"], x["label"]))
