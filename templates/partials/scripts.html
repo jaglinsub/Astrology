@@ -669,7 +669,7 @@
               <div class="pn-heading">Positive Indicators</div>
               <ul>
                 ${item.positives.length
-                  ? item.positives.map(p => `<li><strong>${escapeHtml(p.label)}</strong> (${escapeHtml(p.period)}, ${p.strength_pct}%)</li>`).join("")
+                  ? item.positives.map(p => `<li><strong>${escapeHtml(p.label)}</strong> (${escapeHtml(p.period)}, ${p.strength_pct}%${p.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</li>`).join("")
                   : "<li>No major positive event triad peaked.</li>"}
               </ul>
             </div>
@@ -677,7 +677,7 @@
               <div class="pn-heading">Negative / Caution Indicators</div>
               <ul>
                 ${item.negatives.length
-                  ? item.negatives.map(n => `<li><strong>${escapeHtml(n.label)}</strong> (${escapeHtml(n.period)}, ${n.strength_pct}%)</li>`).join("")
+                  ? item.negatives.map(n => `<li><strong>${escapeHtml(n.label)}</strong> (${escapeHtml(n.period)}, ${n.strength_pct}%${n.double_transit ? ' • <strong style="color:var(--accent);">DT</strong>' : ""})</li>`).join("")
                   : "<li>No major negative event triad peaked.</li>"}
               </ul>
             </div>
