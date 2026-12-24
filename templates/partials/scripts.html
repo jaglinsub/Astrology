@@ -580,26 +580,41 @@
           ? ys.entries
           : ys.entries.filter(e => String(e.year) === String(activeYear));
 
-        gridEl.innerHTML = filtered.map(item => `
-          <div style="border:1px solid var(--border); border-radius:12px; padding:16px; background:var(--surface-alt, rgba(255,255,255,0.02));">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--border);">
-              <span style="font-size:1.1rem; font-weight:700; color:var(--accent);">${item.year}</span>
-              <span style="font-size:0.82rem; opacity:0.85; font-weight:500;">${item.theme}</span>
-            </div>
-            <div style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.08); border-left:3px solid #10b981;">
-              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#10b981; margin-bottom:6px;">Positives</div>
-              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
-                ${item.positives.map(p => `<li style="margin-bottom:4px;"><strong>${p.date_range}:</strong> ${p.description}</li>`).join("")}
+        gridEl.innerHTML = filtered.map(item => {
+          const pe = item.precision_events || { positives: [], negatives: [] };
+          const hasPe = (pe.positives && pe.positives.length) || (pe.negatives && pe.negatives.length);
+          const peHtml = hasPe ? `
+            <div style="margin-top:10px; padding:10px 12px; border-radius:8px; background:rgba(45,212,191,0.06); border:1px solid rgba(45,212,191,0.22);">
+              <div style="font-size:0.72rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--accent); margin-bottom:6px;">Precision Window Triggers</div>
+              <ul style="margin:0; padding-left:16px; font-size:0.82rem; line-height:1.45;">
+                ${(pe.positives || []).map(p => `<li style="margin-bottom:3px; color:#10b981;"><strong>+ ${escapeHtml(p.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(p.period)}, ${p.strength_pct}% • ${escapeHtml(p.confidence || "")})</span></li>`).join("")}
+                ${(pe.negatives || []).map(n => `<li style="margin-bottom:3px; color:#ef4444;"><strong>− ${escapeHtml(n.label)}</strong> <span style="color:var(--text-muted);">(${escapeHtml(n.period)}, ${n.strength_pct}% • ${escapeHtml(n.confidence || "")})</span></li>`).join("")}
               </ul>
             </div>
-            <div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444;">
-              <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#ef4444; margin-bottom:6px;">Negatives & Cautions</div>
-              <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
-                ${item.negatives.map(n => `<li style="margin-bottom:4px;"><strong>${n.date_range}:</strong> ${n.description}</li>`).join("")}
-              </ul>
+          ` : "";
+
+          return `
+            <div style="border:1px solid var(--border); border-radius:12px; padding:16px; background:var(--surface-alt, rgba(255,255,255,0.02));">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid var(--border);">
+                <span style="font-size:1.1rem; font-weight:700; color:var(--accent); white-space:nowrap; flex-shrink:0; margin-right:8px;">${item.year}</span>
+                <span style="font-size:0.82rem; opacity:0.85; font-weight:500;">${item.theme}</span>
+              </div>
+              <div style="margin-bottom:12px; padding:10px 12px; border-radius:8px; background:rgba(16,185,129,0.08); border-left:3px solid #10b981;">
+                <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#10b981; margin-bottom:6px;">Positives</div>
+                <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                  ${item.positives.map(p => `<li style="margin-bottom:4px;"><strong>${p.date_range}:</strong> ${p.description}</li>`).join("")}
+                </ul>
+              </div>
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.08); border-left:3px solid #ef4444;">
+                <div style="font-size:0.75rem; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:#ef4444; margin-bottom:6px;">Negatives & Cautions</div>
+                <ul style="margin:0; padding-left:16px; font-size:0.86rem; line-height:1.5;">
+                  ${item.negatives.map(n => `<li style="margin-bottom:4px;"><strong>${n.date_range}:</strong> ${n.description}</li>`).join("")}
+                </ul>
+              </div>
+              ${peHtml}
             </div>
-          </div>
-        `).join("");
+          `;
+        }).join("");
       }
 
       const yearsList = ["ALL", ...ys.entries.map(e => String(e.year))];

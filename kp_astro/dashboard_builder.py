@@ -180,6 +180,8 @@ def get_kp_report_data(cfg: dict) -> dict:
         planet_houses=planet_houses,
         cusp_eval=cusp_eval,
         peak_dates=clean_ranked_days,
+        levels=levels,                  # <-- add
+        past_cfg=cfg["past_events"],    # <-- add
     )
 
     past_events = build_past_events_report(

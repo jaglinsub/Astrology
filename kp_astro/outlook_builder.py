@@ -14,6 +14,7 @@ from .chart_math import (
 from .constants import DEPTH_NAMES, TOPIC_LABELS
 from .dasha_timing import generate_dasha_periods
 from .topic_addons import analyze_health_body_vulnerabilities
+from .past_events import build_past_events_report
 
 # =====================================================================
 # MULTI-YEAR MULTI-TOPIC OUTLOOK ANALYZER (POSITIVES & NEGATIVES)
@@ -594,6 +595,8 @@ def build_yearly_summary(
     planet_houses: dict,
     cusp_eval: dict = None,
     peak_dates: list = None,
+    levels: dict = None,
+    past_cfg: dict = None,
 ) -> dict:
     """
     Generates a compositional, non-repetitive N-year plain-language Year-by-Year Summary
@@ -649,6 +652,28 @@ def build_yearly_summary(
     used_neg_angles = set()
     global_used_pos = set()
     global_used_neg = set()
+
+    # Compute precision event indicators across the Yearly Summary span
+    precision_by_year = {}
+    if levels and past_cfg:
+        yr_past_cfg = dict(past_cfg)
+        yr_past_cfg["years"] = years_count
+        yr_past_cfg["end_year"] = end_year
+        pe_report = build_past_events_report(
+            birth_cfg=birth_cfg,
+            engine_cfg=engine_cfg,
+            past_cfg=yr_past_cfg,
+            planets=planets,
+            planet_houses=planet_houses,
+            cusp_eval=cusp_eval,
+            levels=levels,
+        )
+        for row in pe_report.get("entries", []):
+            precision_by_year[row["year"]] = {
+                "positives": row.get("positives", []),
+                "negatives": row.get("negatives", []),
+            }
+
     entries = []
 
     for idx in range(years_count):
@@ -771,6 +796,7 @@ def build_yearly_summary(
             "theme": theme,
             "positives": positives,
             "negatives": negatives,
+            "precision_events": precision_by_year.get(yr, {"positives": [], "negatives": []}),
         })
 
     return {
