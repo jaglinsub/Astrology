@@ -83,7 +83,13 @@ def find_exact_event_dates(
     active_levels_count = max(1, dasha_depth - 1)
     primary_bonus = 1.5 if is_cd_fallback else 3.0
     max_dasha_pts = active_levels_count * (max_planet_pts + primary_bonus) + 2.5
-    max_transit_pts = (6.0 + (4.5 if is_cd_fallback else 9.0) + 0.8 * max_planet_pts + 5.0) if enable_transit else 0.0
+    # Transit max: Moon (6.0 + star/sub bonus + 0.8*max_pts) + Sun/Mercury (5.0)
+    #            + Slow-movers: Guru(2.0) + Shani(2.0) + Rahu(1.5) + Ketu(1.5) + DT bonus(2.0) = 9.0
+    max_transit_pts = (
+        (6.0 + (4.5 if is_cd_fallback else 9.0) + 0.8 * max_planet_pts + 5.0 + 9.0)
+        if enable_transit
+        else 0.0
+    )
     theoretical_max = max(1.0, max_dasha_pts + max_transit_pts)
 
     scored_days = []
@@ -167,6 +173,36 @@ def find_exact_event_dates(
                         transit_score += 2.5
                         reasons.append(f"{t_name}(Star={t_lords['star_lord']}, Sub={t_lords['sub_lord']})")
 
+        # --- Soft Bonus: Slow-moving planets (Guru, Shani, Rahu, Ketu) ---
+        # Never skips the day; only boosts score & adds confidence tags.
+        rahu_pos, _ = swe.calc_ut(jd_ut, swe.MEAN_NODE, flags)
+        rahu_deg = rahu_pos[0] % 360.0
+        ketu_deg = (rahu_deg + 180.0) % 360.0
+
+        slow_movers = (
+            ("Guru", swe.calc_ut(jd_ut, swe.JUPITER, flags)[0][0] % 360.0, 2.0),
+            ("Shani", swe.calc_ut(jd_ut, swe.SATURN, flags)[0][0] % 360.0, 2.0),
+            ("Rahu", rahu_deg, 1.5),
+            ("Ketu", ketu_deg, 1.5),
+        )
+
+        slow_matched = set()
+        for s_name, s_deg, s_bonus in slow_movers:
+            s_lords = get_kp_lords(s_deg)
+            if (
+                (s_lords["star_lord"] in primary_planets or s_lords["sub_lord"] in primary_planets)
+                and s_lords["star_lord"] in all_favorable_planets
+                and s_lords["sub_lord"] in all_favorable_planets
+            ):
+                transit_score += s_bonus
+                slow_matched.add(s_name)
+                reasons.append(f"{s_name}(Star={s_lords['star_lord']}, Sub={s_lords['sub_lord']})")
+
+        # Double Transit (Guru + Shani) confluence bonus
+        if "Guru" in slow_matched and "Shani" in slow_matched:
+            transit_score += 2.0
+            reasons.append("[DT]")
+            
         raw_score = max(0.0, round(dasha_score + transit_score, 1))
         rel_strength_pct = min(100, round((raw_score / theoretical_max) * 100))
 
