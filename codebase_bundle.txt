@@ -1448,22 +1448,16 @@ def _compile_modular_templates(templates_dir: Path, report_data: dict) -> str:
     elif edu_html:
         active_nav = ("#education-profile-section", "Education Profile", "nav-badge-education", "9th")
 
+    nav_topic_html = ""
     if active_nav:
         href, label, badge_id, badge_txt = active_nav
-        ys_m = re.search(r'<a[^>]*href="#sec-yearly-summary"[^>]*>.*?</a>', html, flags=re.DOTALL)
-        dash_m = re.search(r'<a[^>]*href="#sec-dashboard"[^>]*>.*?</a>', html, flags=re.DOTALL)
-        if ys_m:
-            nav_item = (
-                ys_m.group(0)
-                .replace('href="#sec-yearly-summary"', f'href="{href}"')
-                .replace("Yearly Summary", label)
-                .replace('id="nav-badge-yearly"', f'id="{badge_id}"')
-            )
-            nav_item = re.sub(r'>\s*\d+Y\s*<', f'>{badge_txt}<', nav_item)
-            if dash_m:
-                html = html.replace(dash_m.group(0), dash_m.group(0) + "\n      " + nav_item, 1)
-            else:
-                html = html.replace(ys_m.group(0), nav_item + "\n      " + ys_m.group(0), 1)
+        nav_topic_html = (
+            f'<a href="{href}" class="nav-link">'
+            f'<span>{label}</span>'
+            f'<span class="nav-count" id="{badge_id}">{badge_txt}</span>'
+            f'</a>'
+        )
+    html = html.replace("{{NAV_TOPIC_PROFILE}}", nav_topic_html)
 
     return html
 
@@ -3428,14 +3422,31 @@ if __name__ == "__main__":
 
   <!-- Main Dashboard -->
   <main class="main" id="sec-dashboard">
-  {{PARTIAL_KPI_SUMMARY}}
-  {{PARTIAL_PARTNER_PROFILE}}
-  {{PARTIAL_JOB_PROFILE}}
-  {{PARTIAL_EDUCATION_PROFILE}}
-  {{PARTIAL_CHARTS_AND_PEAKS}}
-  {{PARTIAL_DASHA_AND_HOUSES}}
-  {{PARTIAL_OUTLOOK_AND_YEARLY}}
-</main>
+    <!-- 1. Dashboard -->
+    {{PARTIAL_KPI_SUMMARY}}
+
+    <!-- 2. Birth Charts (moved right after KPIs by renderEnhancements) -->
+
+    <!-- 3. Topic Analysis Group Card -->
+    <section class="group-card" id="group-topic-analysis">
+      <div class="group-card-header" role="button" tabindex="0" aria-expanded="true">
+        <div>
+          <div class="group-card-title">Topic Analysis</div>
+          <div class="group-card-sub">Active topic profile, grouped peak windows, and exact trigger dates</div>
+        </div>
+        <span class="group-card-chevron">▾</span>
+      </div>
+      <div class="group-card-body">
+        {{PARTIAL_JOB_PROFILE}}
+        {{PARTIAL_PARTNER_PROFILE}}
+        {{PARTIAL_EDUCATION_PROFILE}}
+        {{PARTIAL_CHARTS_AND_PEAKS}}
+      </div>
+    </section>
+
+    <!-- 4 & 5. Timeline & Outlook + Chart Technicals -->
+    {{PARTIAL_OUTLOOK_AND_YEARLY}}
+  </main>
 
   {{PARTIAL_SCRIPTS}}
 </body>
@@ -3620,92 +3631,100 @@ if __name__ == "__main__":
 
 
 === FILE: templates/partials/outlook_and_yearly.html ===
-<!-- Multi-Year Multi-Topic Outlook -->
-<section class="card" id="sec-outlook">
-  <div class="card-header">
+<!-- 4. Timeline & Outlook Group Card -->
+<section class="group-card" id="group-timeline-outlook">
+  <div class="group-card-header" role="button" tabindex="0" aria-expanded="true">
     <div>
-      <div class="card-title" id="outlookTitle">Multi-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
-      <div class="card-sub" id="outlookSub">Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
+      <div class="group-card-title">Timeline &amp; Life Outlook</div>
+      <div class="group-card-sub">Major past events, multi-year topic outlook, yearly summary, and body-part sensitivity</div>
     </div>
-    <div class="filter-bar">
-      <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
-      <button type="button" class="filter-btn active" data-filter="all">All</button>
-      <button type="button" class="filter-btn" data-filter="positive">Positive</button>
-      <button type="button" class="filter-btn" data-filter="mixed">Mixed</button>
-      <button type="button" class="filter-btn" data-filter="negative">Caution</button>
-    </div>
+    <span class="group-card-chevron">▾</span>
   </div>
-  <div class="outlook-grid" id="outlookGrid"></div>
-</section>
-
-<!-- Year-Wise Body-Part Sensitivity Caution Watchlist (Between Multi-Year Outlook & Yearly Summary) -->
-<section id="sec-body-watchlist" class="profile-section-card" style="display: none;">
-  <div class="card-header">
-    <div>
-      <div class="card-title" id="body-watch-section-title">Body-Part Sensitivity — Caution Watchlist</div>
-      <div class="card-sub">Year-wise KP anatomical emphasis tiers across your outlook horizon (High / Moderate / Mild)</div>
-    </div>
-    <div id="body-watch-filter-pills" class="filter-bar"></div>
-  </div>
-  <div id="body-watch-yearly-grid" class="profile-grid-3"></div>
-  <div id="body-watch-disclaimer" class="watch-disclaimer" style="margin-top: 12px;"></div>
-</section>
-
-<!-- Yearly Summary -->
-<section class="card" id="sec-yearly-summary">
-  <div class="card-header">
-    <div>
-      <div class="card-title" id="yearly-summary-title">Yearly Summary</div>
-      <div class="card-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
-    </div>
-    <div id="yearly-filter-pills" class="filter-bar"></div>
-  </div>
-  <div id="yearly-summary-grid" class="profile-grid-3"></div>
-</section>
-
-<!-- Major Past Events (Configurable N Years) -->
-<section class="card" id="sec-past-events">
-  <div class="card-header">
-    <div>
-      <div class="card-title" id="past-events-title">Major Past Events</div>
-      <div class="card-sub">Year-by-year KP positive &amp; negative life event indicators based on active Dasha house combinations</div>
-    </div>
-    <div id="past-events-pills" class="filter-bar"></div>
-  </div>
-  <div id="past-events-grid" class="profile-grid-3"></div>
-</section>
-
-<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
-    <div class="grid-2">
-      <div class="card" style="margin-bottom: 0;">
+  <div class="group-card-body">
+    <!-- Move existing #sec-past-events, #sec-outlook, #sec-yearly-summary, #sec-body-watchlist here -->
+     <!-- Major Past Events (Configurable N Years) -->
+      <section class="card" id="sec-past-events">
         <div class="card-header">
           <div>
-            <div class="card-title">Peak Windows Score Trajectory</div>
-            <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
+            <div class="card-title" id="past-events-title">Major Past Events</div>
+            <div class="card-sub">Year-by-year KP positive &amp; negative life event indicators based on active Dasha house combinations</div>
           </div>
-          <label class="toggle-clean">
-            <input type="checkbox" id="cleanOnlyToggle" />
-            <span>Clean Only (Hide WARN)</span>
-          </label>
+          <div id="past-events-pills" class="filter-bar"></div>
         </div>
-        <div class="chart-box">
-          <canvas id="peakTrajectoryChart"></canvas>
-        </div>
-      </div>
+        <div id="past-events-grid" class="profile-grid-3"></div>
+      </section>
 
-      <div class="card" style="margin-bottom: 0;">
+      <!-- Multi-Year Multi-Topic Outlook -->
+      <section class="card" id="sec-outlook">
         <div class="card-header">
           <div>
-            <div class="card-title">Planet Strength Scores</div>
-            <div class="card-sub">Weighted KP significator points from target houses</div>
+            <div class="card-title" id="outlookTitle">Multi-Year Multi-Topic Outlook (Positives &amp; Negatives)</div>
+            <div class="card-sub" id="outlookSub">Dasha &amp; Cusp Sub-Lord evaluation across all life topics</div>
+          </div>
+          <div class="filter-bar">
+            <span class="badge badge-info" id="outlookDepthBadge">Dasha Depth: —</span>
+            <button type="button" class="filter-btn active" data-filter="all">All</button>
+            <button type="button" class="filter-btn" data-filter="positive">Positive</button>
+            <button type="button" class="filter-btn" data-filter="mixed">Mixed</button>
+            <button type="button" class="filter-btn" data-filter="negative">Caution</button>
           </div>
         </div>
-        <div class="chart-box">
-          <canvas id="planetScoreChart"></canvas>
-        </div>
-      </div>
-    </div>
+        <div class="outlook-grid" id="outlookGrid"></div>
+      </section>
 
+      <!-- Yearly Summary -->
+      <section class="card" id="sec-yearly-summary">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="yearly-summary-title">Yearly Summary</div>
+            <div class="card-sub">Plain-language seasonal positives and cautions across your configured outlook horizon</div>
+          </div>
+          <div id="yearly-filter-pills" class="filter-bar"></div>
+        </div>
+        <div id="yearly-summary-grid" class="profile-grid-3"></div>
+      </section>
+
+      <!-- Year-Wise Body-Part Sensitivity Caution Watchlist (Between Multi-Year Outlook & Yearly Summary) -->
+      <section id="sec-body-watchlist" class="profile-section-card" style="display: none;">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="body-watch-section-title">Body-Part Sensitivity — Caution Watchlist</div>
+            <div class="card-sub">Year-wise KP anatomical emphasis tiers across your outlook horizon (High / Moderate / Mild)</div>
+          </div>
+          <div id="body-watch-filter-pills" class="filter-bar"></div>
+        </div>
+        <div id="body-watch-yearly-grid" class="profile-grid-3"></div>
+        <div id="body-watch-disclaimer" class="watch-disclaimer" style="margin-top: 12px;"></div>
+      </section>
+  </div>
+</section>
+
+
+<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
+<div class="card" id="sec-birth-charts">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Birth Charts (Rasi &amp; Bhava Chalit)</div>
+      <div class="card-subtitle">South Indian — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
+    </div>
+  </div>
+  <div class="si-grid" id="si-charts-container"></div>
+  <div id="panchangam-strip" class="panchangam-grid"></div>
+</div>
+
+<!-- 5. Chart Technicals Group Card -->
+<section class="group-card" id="group-chart-technicals">
+  <div class="group-card-header" role="button" tabindex="0" aria-expanded="true">
+    <div>
+      <div class="group-card-title">Chart Technicals</div>
+      <div class="group-card-sub">Dasha timeline, KP significators, cusp checks, transits, ayanamsa diff, and score charts</div>
+    </div>
+    <span class="group-card-chevron">▾</span>
+  </div>
+  <div class="group-card-body">
+    <!-- Move existing #sec-timeline, #sec-significators, #sec-cusp-check,
+         #sec-transits-rp, #sec-ayanamsa-diff, and the 2-chart .grid-2
+         (#sec-peak-trajectory & #sec-planet-scores) here -->
     <!-- Aligned Dasha Timeline -->
     <div class="card" id="sec-timeline">
       <div class="card-header">
@@ -3780,20 +3799,7 @@ if __name__ == "__main__":
         </table>
       </div>
     </div>
-
-<!-- #2 Visual Birth Chart (South Indian Rasi & Bhava Chalit) -->
-<div class="card" id="sec-birth-charts">
-  <div class="card-header">
-    <div>
-      <div class="card-title">Birth Charts (Rasi &amp; Bhava Chalit)</div>
-      <div class="card-subtitle">South Indian — hover any planet for Degree, Star/Sub-Lord &amp; Houses</div>
-    </div>
-  </div>
-  <div class="si-grid" id="si-charts-container"></div>
-  <div id="panchangam-strip" class="panchangam-grid"></div>
-</div>
-
-<!-- #3 Current Transits & Ruling Planets (RP) -->
+    <!-- #3 Current Transits & Ruling Planets (RP) -->
 <div class="card" id="sec-transits-rp">
   <div class="card-header">
     <div>
@@ -3843,6 +3849,41 @@ if __name__ == "__main__":
     </table>
   </div>
 </div>
+<!-- Peak Windows Score Trajectory & Planet Strength Scores -->
+    <!-- Peak Windows Score Trajectory & Planet Strength Scores -->
+<div class="grid-2">
+  <div class="card" id="sec-peak-trajectory" style="margin-bottom: 0;">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Peak Windows Score Trajectory</div>
+        <div class="card-sub">Green points = Clean windows • Red points = Negative-house WARN</div>
+      </div>
+      <label class="toggle-clean">
+        <input type="checkbox" id="cleanOnlyToggle" />
+        <span>Clean Only (Hide WARN)</span>
+      </label>
+    </div>
+    <div class="chart-box">
+      <canvas id="peakTrajectoryChart"></canvas>
+    </div>
+  </div>
+
+  <div class="card" id="sec-planet-scores" style="margin-bottom: 0;">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Planet Strength Scores</div>
+        <div class="card-sub">Weighted KP significator points from target houses</div>
+      </div>
+    </div>
+    <div class="chart-box">
+      <canvas id="planetScoreChart"></canvas>
+    </div>
+  </div>
+</div>
+  </div>
+</section>
+
+
 <div id="chart-tooltip" class="chart-tooltip"></div>
 
 
@@ -3959,7 +4000,9 @@ if __name__ == "__main__":
         "sec-outlook",
         "sec-body-watchlist",
         "sec-yearly-summary",
-        "sec-past-events"
+        "sec-past-events",
+        "sec-peak-trajectory",
+        "sec-planet-scores"
       ];
       const navLinks = document.querySelectorAll(".nav-link");
 
@@ -4989,11 +5032,11 @@ if __name__ == "__main__":
     initCollapsibleCards();
 
     // === BIRTH_CHARTS_SIDEBAR_ORDER ===
-    const _dashNav = document.querySelector(".nav-link[href='#sec-dashboard']");
-    const _bcNav = document.querySelector(".nav-link[href='#sec-birth-charts']");
-    if (_dashNav && _bcNav && _dashNav.parentNode) {
-      _dashNav.parentNode.insertBefore(_bcNav, _dashNav.nextSibling);
-    }
+    // const _dashNav = document.querySelector(".nav-link[href='#sec-dashboard']");
+    // const _bcNav = document.querySelector(".nav-link[href='#sec-birth-charts']");
+    // if (_dashNav && _bcNav && _dashNav.parentNode) {
+      // _dashNav.parentNode.insertBefore(_bcNav, _dashNav.nextSibling);
+    // }
 
   
 document.addEventListener("click", function(e) {
@@ -5010,6 +5053,53 @@ document.addEventListener("click", function(e) {
     a.classList.add("active");
   }
 });
+
+// === Sidebar Group Collapse/Expand Toggle ===
+document.querySelectorAll(".nav-group-toggle").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const group = btn.closest(".nav-group");
+    const isCollapsed = group.classList.toggle("is-collapsed");
+    btn.setAttribute("aria-expanded", String(!isCollapsed));
+  });
+});
+
+// === Higher-Level Group Card Expand/Collapse ===
+function setGroupCardCollapsed(groupCard, collapsed) {
+  if (!groupCard) return;
+  groupCard.classList.toggle("is-collapsed", collapsed);
+  const hdr = groupCard.querySelector(":scope > .group-card-header");
+  if (hdr) hdr.setAttribute("aria-expanded", String(!collapsed));
+  if (!collapsed && typeof charts === "object") {
+    setTimeout(() => {
+      Object.values(charts).forEach((ch) => {
+        if (ch && typeof ch.resize === "function") ch.resize();
+      });
+    }, 30);
+  }
+}
+
+document.querySelectorAll(".group-card-header").forEach((hdr) => {
+  hdr.addEventListener("click", () => {
+    const groupCard = hdr.closest(".group-card");
+    const isCollapsed = groupCard.classList.contains("is-collapsed");
+    setGroupCardCollapsed(groupCard, !isCollapsed);
+  });
+});
+
+// Auto-expand parent Group Card when clicking any sidebar link inside it
+document.querySelectorAll(".nav-link[href^='#']").forEach((link) => {
+  link.addEventListener("click", () => {
+    const id = link.getAttribute("href").slice(1);
+    const target = document.getElementById(id);
+    if (target) {
+      const parentGroup = target.closest(".group-card");
+      if (parentGroup && parentGroup.classList.contains("is-collapsed")) {
+        setGroupCardCollapsed(parentGroup, false);
+      }
+    }
+  });
+});
+
 </script>
 
 
@@ -5047,46 +5137,92 @@ document.addEventListener("click", function(e) {
       </button>
 
       <nav class="nav-list">
-        <a class="nav-link active" href="#sec-dashboard">
+        <!-- 1. Dashboard -->
+        <a href="#sec-dashboard" class="nav-link active">
           <span>Dashboard</span>
         </a>
-                <a class="nav-link" href="#sec-birth-charts"><span>Birth Charts</span></a>
-<a class="nav-link" href="#sec-peak-windows">
-          <span>Peak Windows</span>
-          <span class="nav-count" id="navPeakCount">0</span>
+
+        <!-- 2. Birth Charts -->
+        <a href="#sec-birth-charts" class="nav-link">
+          <span>Birth Charts</span>
         </a>
-        <a class="nav-link" href="#sec-exact-dates">
-          <span>Exact Dates</span>
-          <span class="nav-count" id="navDateCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-outlook">
-          <span>Multi-Year Outlook</span>
-          <span class="nav-count" id="navOutlookCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-body-watchlist">
-          <span>Body-Part Sensitivity</span>
-          <span class="nav-count">5Y</span>
-        </a>
-        <a class="nav-link" href="#sec-yearly-summary">
-          <span>Yearly Summary</span>
-          <span class="nav-count" id="nav-badge-yearly">5Y</span>
-        </a>
-        <a class="nav-link" href="#sec-past-events">
-          <span>Major Past Events</span>
-          <span class="nav-count" id="nav-badge-past">10Y</span>
-        </a>
-        <a class="nav-link" href="#sec-timeline">
-          <span>Dasha Timeline</span>
-          <span class="nav-count" id="navTimelineCount">0</span>
-        </a>
-        <a class="nav-link" href="#sec-significators">
-          <span>Significators</span>
-        </a>
-        <a class="nav-link" href="#sec-cusp-check">
-          <span>Cusp Check &amp; Meta</span>
-        </a>
-<a class="nav-link" href="#sec-transits-rp"><span>Transits &amp; RP</span></a>
-        <a class="nav-link" href="#sec-ayanamsa-diff"><span>KP vs Lahiri</span></a>
+
+        <!-- 3. Topic Analysis -->
+        <div class="nav-group" data-nav-group="topic">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Topic Analysis</span>
+            <span class="nav-group-chevron">▾</span>
+          </button>
+          <div class="nav-group-items">
+            {{NAV_TOPIC_PROFILE}}
+            <a href="#sec-peak-windows" class="nav-link">
+              <span>Peak Windows</span>
+              <span class="nav-count" id="navPeakCount">0</span>
+            </a>
+            <a href="#sec-exact-dates" class="nav-link">
+              <span>Exact Dates</span>
+              <span class="nav-count" id="navDateCount">0</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- 4. Timeline & Outlook -->
+        <div class="nav-group" data-nav-group="outlook">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Timeline &amp; Life Outlook</span>
+            <span class="nav-group-chevron">▾</span>
+          </button>
+          <div class="nav-group-items">
+            <a href="#sec-past-events" class="nav-link">
+              <span>Major Past Events</span>
+              <span class="nav-count" id="nav-badge-past"></span>
+            </a>
+            <a href="#sec-outlook" class="nav-link">
+              <span>Multi-Year Outlook</span>
+              <span class="nav-count" id="navOutlookCount">0</span>
+            </a>
+            <a href="#sec-yearly-summary" class="nav-link">
+              <span>Yearly Summary</span>
+              <span class="nav-count" id="nav-badge-yearly"></span>
+            </a>
+            <a href="#sec-body-watchlist" class="nav-link">
+              <span>Body-Part Sensitivity</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- 5. Chart Technicals -->
+        <div class="nav-group" data-nav-group="technicals">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Chart Technicals</span>
+            <span class="nav-group-chevron">▾</span>
+          </button>
+          <div class="nav-group-items">
+            <a href="#sec-peak-trajectory" class="nav-link">
+              <span>Peak Score Trajectory</span>
+            </a>
+            <a href="#sec-planet-scores" class="nav-link">
+              <span>Planet Strength Scores</span>
+            </a>
+            <a href="#sec-timeline" class="nav-link">
+              <span>Dasha Timeline</span>
+              <span class="nav-count" id="navTimelineCount">0</span>
+            </a>
+            <a href="#sec-significators" class="nav-link">
+              <span>Significators</span>
+            </a>
+            <a href="#sec-cusp-check" class="nav-link">
+              <span>Cusp Analysis</span>
+            </a>
+            <a href="#sec-transits-rp" class="nav-link">
+              <span>Transits &amp; RP</span>
+            </a>
+            <a href="#sec-ayanamsa-diff" class="nav-link">
+              <span>KP vs. Lahiri</span>
+            </a>
+            
+          </div>
+        </div>
       </nav>
     </div>
 
@@ -6114,5 +6250,118 @@ document.addEventListener("click", function(e) {
 }
 .si-dot-transit {
   background: #0d9488;
+}
+
+/* === Grouped Sidebar Menu === */
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+.nav-group-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--sans);
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 8px 12px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.nav-group-toggle:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.nav-group-chevron {
+  font-size: 0.7rem;
+  transition: transform 0.2s ease;
+}
+.nav-group.is-collapsed .nav-group-chevron {
+  transform: rotate(-90deg);
+}
+.nav-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 10px;
+  margin-left: 10px;
+  border-left: 1px solid var(--border);
+}
+.nav-group.is-collapsed .nav-group-items {
+  display: none;
+}
+.nav-group-items .nav-link {
+  font-size: 0.81rem;
+  padding: 7px 10px;
+}
+
+/* === Higher-Level Collapsible Group Cards === */
+.group-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  margin-bottom: 22px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.group-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 22px;
+  cursor: pointer;
+  background: var(--surface-alt, rgba(255, 255, 255, 0.02));
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  transition: background 0.15s ease;
+}
+.group-card-header:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+}
+.group-card.is-collapsed .group-card-header {
+  border-bottom-color: transparent;
+}
+.group-card-title {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+.group-card-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.group-card-chevron {
+  font-size: 1rem;
+  color: var(--text-muted);
+  transition: transform 0.2s ease;
+  margin-left: 12px;
+}
+.group-card.is-collapsed .group-card-chevron {
+  transform: rotate(-90deg);
+}
+.group-card-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.group-card.is-collapsed .group-card-body {
+  display: none;
+}
+/* Tighter spacing for inner cards inside a Group Card */
+.group-card-body > .card,
+.group-card-body > .profile-section-card {
+  margin-bottom: 0;
 }
 

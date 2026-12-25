@@ -1123,30 +1123,75 @@ document.addEventListener("click", function(e) {
   }
 });
 
-// === Sidebar Group Collapse/Expand Toggle ===
+// === 1. Sidebar Group Accordion (Collapse Others on Click) ===
+function setNavGroupCollapsed(group, collapsed) {
+  if (!group) return;
+  group.classList.toggle("is-collapsed", collapsed);
+  const btn = group.querySelector(":scope > .nav-group-toggle");
+  if (btn) btn.setAttribute("aria-expanded", String(!collapsed));
+}
+
+function expandOnlyNavGroup(targetGroup) {
+  document.querySelectorAll(".nav-group").forEach((g) => {
+    setNavGroupCollapsed(g, g !== targetGroup);
+  });
+}
+
 document.querySelectorAll(".nav-group-toggle").forEach((btn) => {
   btn.addEventListener("click", () => {
     const group = btn.closest(".nav-group");
-    const isCollapsed = group.classList.toggle("is-collapsed");
-    btn.setAttribute("aria-expanded", String(!isCollapsed));
+    const isCollapsed = group.classList.contains("is-collapsed");
+    if (isCollapsed) {
+      expandOnlyNavGroup(group);
+    } else {
+      setNavGroupCollapsed(group, true);
+    }
   });
 });
 
-// === Higher-Level Group Card Expand/Collapse ===
+// === 2. Higher-Level Group Card Expand/Collapse (Accordion + Auto-Collapse Parent) ===
 function setGroupCardCollapsed(groupCard, collapsed) {
   if (!groupCard) return;
   groupCard.classList.toggle("is-collapsed", collapsed);
   const hdr = groupCard.querySelector(":scope > .group-card-header");
   if (hdr) hdr.setAttribute("aria-expanded", String(!collapsed));
-  if (!collapsed && typeof charts === "object") {
-    setTimeout(() => {
-      Object.values(charts).forEach((ch) => {
-        if (ch && typeof ch.resize === "function") ch.resize();
-      });
-    }, 30);
+
+  if (!collapsed) {
+    // Collapse all other parent Group Cards
+    document.querySelectorAll(".group-card").forEach((other) => {
+      if (other !== groupCard && !other.classList.contains("is-collapsed")) {
+        other.classList.add("is-collapsed");
+        const otherHdr = other.querySelector(":scope > .group-card-header");
+        if (otherHdr) otherHdr.setAttribute("aria-expanded", "false");
+      }
+    });
+
+    // Resize any Chart.js canvases inside the newly expanded group
+    if (typeof charts === "object") {
+      setTimeout(() => {
+        Object.values(charts).forEach((ch) => {
+          if (ch && typeof ch.resize === "function") ch.resize();
+        });
+      }, 30);
+    }
   }
 }
 
+function syncParentGroupCollapse(groupCard) {
+  if (!groupCard || groupCard.classList.contains("is-collapsed")) return;
+  const body = groupCard.querySelector(":scope > .group-card-body");
+  if (!body) return;
+
+  const childCards = Array.from(
+    body.querySelectorAll(".card.is-collapsible, .profile-section-card.is-collapsible")
+  ).filter((el) => el.style.display !== "none" && el.offsetParent !== null);
+
+  if (childCards.length > 0 && childCards.every((el) => el.classList.contains("is-collapsed"))) {
+    setGroupCardCollapsed(groupCard, true);
+  }
+}
+
+// Toggle parent Group Card on header click (expands this one, collapses others)
 document.querySelectorAll(".group-card-header").forEach((hdr) => {
   hdr.addEventListener("click", () => {
     const groupCard = hdr.closest(".group-card");
@@ -1155,15 +1200,37 @@ document.querySelectorAll(".group-card-header").forEach((hdr) => {
   });
 });
 
-// Auto-expand parent Group Card when clicking any sidebar link inside it
+// When any inner child card is toggled, auto-collapse parent if all children are collapsed
+document.addEventListener("click", (e) => {
+  const trigger = e.target.closest(
+    ".card.is-collapsible > .card-header, .profile-section-card.is-collapsible > .card-header, .collapse-toggle-btn"
+  );
+  if (!trigger) return;
+
+  const groupCard = trigger.closest(".group-card");
+  if (!groupCard) return;
+
+  setTimeout(() => syncParentGroupCollapse(groupCard), 0);
+});
+
+// === 3. Sidebar Link Click -> Sync Sidebar Group & Parent Group Card ===
 document.querySelectorAll(".nav-link[href^='#']").forEach((link) => {
   link.addEventListener("click", () => {
+    // Collapse other sidebar groups (or all groups for Dashboard / Birth Charts)
+    const parentNavGroup = link.closest(".nav-group");
+    if (parentNavGroup) {
+      expandOnlyNavGroup(parentNavGroup);
+    } else {
+      document.querySelectorAll(".nav-group").forEach((g) => setNavGroupCollapsed(g, true));
+    }
+
+    // Auto-expand matching parent Group Card (and collapse other Group Cards)
     const id = link.getAttribute("href").slice(1);
     const target = document.getElementById(id);
     if (target) {
-      const parentGroup = target.closest(".group-card");
-      if (parentGroup && parentGroup.classList.contains("is-collapsed")) {
-        setGroupCardCollapsed(parentGroup, false);
+      const parentGroupCard = target.closest(".group-card");
+      if (parentGroupCard && parentGroupCard.classList.contains("is-collapsed")) {
+        setGroupCardCollapsed(parentGroupCard, false);
       }
     }
   });
